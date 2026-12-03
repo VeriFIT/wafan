@@ -18,7 +18,9 @@ conversions below, the pattern is put into byte form:
      0xFF raises ``UnsupportedPatternError``, as PCRE does without UTF mode.
   c. ``\\s`` / ``\\S`` → explicit ASCII whitespace classes. ECMA's ``\\s``
      also matches ``\\xA0``, PCRE's does not.
-  d. A ``]`` right after ``[`` or ``[^`` (literal in PCRE, an empty class in
+  d. An escaped backslash ``\\\\`` becomes ``\\x5C`` (z3-noodler v1.6.1
+     misreads ``\\\\u``).
+  e. A ``]`` right after ``[`` or ``[^`` (literal in PCRE, an empty class in
      ECMA) is escaped.
 
 Conversions applied (in order):
@@ -303,6 +305,13 @@ def _to_byte_form(pattern: str) -> str:
                     out.append("\\-")
                     i += 1
                 continue
+            if nc == "\\":
+                # An escaped backslash. Written as \x5C because z3-noodler
+                # v1.6.1 misparses \\ followed by 'u' (CRS 941330 matches the
+                # text \u006C); \x5C means the same in every version.
+                out.append(_byte_escape(0x5C))
+                i += 2
+                continue
             if ord(nc) > 0x7F:
                 # An identity escape of a byte is that byte.
                 out.append(_byte_escape(ord(nc)))
@@ -443,7 +452,7 @@ def pcre_to_ecma2020(pattern: str) -> ConversionResult:
     pattern = _convert_quoted_blocks(pattern)
     pattern = _convert_posix_classes(pattern, warnings)
 
-    # b-d. Byte form: high bytes and \x{..} as \xHH, PCRE's \s, a leading ].
+    # b-e. Byte form: high bytes and \x{..} as \xHH, PCRE's \s, a leading ].
     pattern = _to_byte_form(pattern)
 
     # 1. Extract inline flags; expand (?i) in-place.

@@ -127,7 +127,12 @@ class TestRegexByteForm:
         assert conv(pattern) == expected
 
     def test_quoted_block_with_backslash(self):
-        assert conv(r"\Q\x\E") == r"\\x"
+        assert conv(r"\Q\x\E") == r"\x5Cx"
+
+    def test_escaped_backslash_written_as_hex(self):
+        # z3-noodler v1.6.1 misreads an escaped backslash before 'u'.
+        assert conv(r"\\u006C") == r"\x5Cu006C"
+        assert conv(r"[\\a]") == r"[\x5Ca]"
 
     def test_case_insensitive_skips_byte_escapes(self):
         assert conv(r"(?i)a\xAB") == r"[aA]\xAB"

@@ -215,7 +215,7 @@ class TestRxRuleToSmt:
         # CRS 941330 matches the text \u006C. Unescaped, the SMT lexer would
         # turn it into the letter l.
         f = rule_to_smt(make_rule(pattern=r"\\u006C"))
-        assert r"\u{5c}\u{5c}u006C" in f.assertion
+        assert r"\u{5c}x5Cu006C" in f.assertion
 
     def test_multiple_variables_uses_or(self):
         rule = SecRule(
