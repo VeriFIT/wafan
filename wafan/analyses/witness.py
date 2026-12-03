@@ -9,11 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
+from ..charset import format_bytes
 from ..parser import SecRule, group_chains
 from ..smt import (
+    UNSUPPORTED_ERRORS,
     SmtFormula,
-    UnsupportedOperatorError,
-    UnsupportedTransformError,
     chain_to_smt,
     is_supported_operator,
     rule_to_smt,
@@ -89,7 +89,7 @@ class WitnessResult:
         """Return a human-readable representation of the model."""
         if not self.model:
             return "    (no model)"
-        return "\n".join(f"    {k} = {v!r}" for k, v in self.model.items())
+        return "\n".join(f"    {k} = {format_bytes(v)}" for k, v in self.model.items())
 
 
 @dataclass
@@ -118,7 +118,7 @@ class ChainWitnessResult:
         """Return a human-readable representation of the model."""
         if not self.model:
             return "    (no model)"
-        return "\n".join(f"    {k} = {v!r}" for k, v in self.model.items())
+        return "\n".join(f"    {k} = {format_bytes(v)}" for k, v in self.model.items())
 
 
 class WitnessChecker:
@@ -147,7 +147,7 @@ class WitnessChecker:
 
         try:
             smt2 = witness_smt2(rule)
-        except (UnsupportedTransformError, UnsupportedOperatorError) as exc:
+        except UNSUPPORTED_ERRORS as exc:
             if self._verbosity >= 1:
                 print(f"  {label}  [{'skipped':<13}]  (unsupported transform: {exc})")
             return WitnessResult(rule, SolverResult.UNKNOWN, skipped=True, skip_reason=str(exc))
@@ -197,7 +197,7 @@ class WitnessChecker:
 
         try:
             smt2 = chain_witness_smt2(chain)
-        except (UnsupportedTransformError, UnsupportedOperatorError) as exc:
+        except UNSUPPORTED_ERRORS as exc:
             if self._verbosity >= 1:
                 print(f"  {label}  [{'skipped':<13}]  (unsupported transform: {exc})")
             return ChainWitnessResult(chain, SolverResult.UNKNOWN, skipped=True, skip_reason=str(exc))

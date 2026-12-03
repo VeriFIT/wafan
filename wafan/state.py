@@ -75,14 +75,15 @@ from .ruleset import (
     Ruleset,
     SetVarOp,
 )
+from .charset import ascii_lower, ascii_strip, smt_regex_literal, smt_string_literal
 from .smt import (
-    SMT_LOGIC,
+    SMT_PREAMBLE,
     _cached_pcre_to_ecma2020,
-    _escape_smt_string,
     UnsupportedOperatorError,
     UnsupportedTransformError,
     _normalize_operator,
     _operator_builder,
+    search_pattern,
     selector_predicate,
     _wrap_negated,
     apply_transforms_smt,
@@ -113,10 +114,10 @@ class Abstracted(Exception):
 
 def macro_key(text: str) -> Optional[TxKey]:
     """Parse ``"%{tx.foo}"`` into ``("tx", "foo")``; None if not such a macro."""
-    m = _MACRO_RE.match(text.strip())
+    m = _MACRO_RE.match(ascii_strip(text))
     if m is None:
         return None
-    return m.group(1).lower(), m.group(2).lower()
+    return ascii_lower(m.group(1)), ascii_lower(m.group(2))
 
 
 # ---------------------------------------------------------------------------
@@ -415,9 +416,9 @@ class StateEncoding:
     globals: list[str]                      # request variable/counter declarations
     global_definitions: list[str]            # e.g. counter non-negativity
     # Transform declarations, keyed by transform name rather than flattened, so
-    # script() can emit only the ones the sliced prefix actually uses. This
-    # matters a lot: the unrestricted `urlDecodeUni` definition alone is ~13 MB,
-    # and piping it on every query dominates everything else.
+    # script() can emit only the ones the sliced prefix actually uses: the
+    # unrestricted decode definitions are hundreds of passes each (about
+    # 140 KB for `urlDecodeUni`), and piping them on every query adds up.
     fun_declarations_by_key: dict[str, str]
     axioms_by_key: dict[str, list[str]]
     transform_keys_by_position: dict[int, set[str]]
@@ -596,7 +597,7 @@ class StateEncoding:
                 if key not in transforms:
                     transforms.append(key)
 
-        lines = [f"(set-logic {SMT_LOGIC})"]
+        lines = [*SMT_PREAMBLE]
         for key in transforms:
             decl = self.fun_declarations_by_key.get(key)
             if decl:
@@ -838,7 +839,10 @@ class StatefulEncoder:
         Shared with the stateless encoder: the two differ in how many members
         they model, not in what a selector means.
         """
-        return selector_predicate(ref, name_symbol)
+        try:
+            return selector_predicate(ref, name_symbol)
+        except UnsupportedPatternError as exc:
+            raise Abstracted(str(exc)) from exc
 
     # -- operator atoms ----------------------------------------------------
 
@@ -985,13 +989,21 @@ class StatefulEncoder:
         """Compile a selector regex for matching state variable names.
 
         Names are compared case-insensitively, matching ModSecurity, and the
-        match is a search rather than an anchored one. Returns None when the
-        pattern cannot be compiled either as written or after PCRE
-        translation.
+        match is a search rather than an anchored one. Case folding and the
+        ``\\s``/``\\w`` classes are ASCII-only, as in PCRE without UTF mode:
+        names are byte strings, and Python's Unicode rules would also fold or
+        match Latin-1 bytes such as 0xC3. Returns None when the pattern cannot
+        be compiled either after PCRE translation (tried first, since it
+        gives ``\\h``, ``\\v`` etc. their PCRE meaning) or as written.
         """
-        for candidate in (pattern, _cached_pcre_to_ecma2020(pattern).pattern):
+        candidates = [pattern]
+        try:
+            candidates.insert(0, _cached_pcre_to_ecma2020(pattern).pattern)
+        except UnsupportedPatternError:
+            pass
+        for candidate in candidates:
             try:
-                return re.compile(candidate, re.IGNORECASE)
+                return re.compile(candidate, re.IGNORECASE | re.ASCII)
             except re.error:
                 continue
         return None
@@ -1030,15 +1042,16 @@ class StatefulEncoder:
             if slot.collection != collection:
                 continue
             if exact is not None:
-                out.append((slot, f'(= {slot.key} "{_escape_smt_string(exact)}")'))
+                out.append((slot, f'(= {slot.key} {smt_string_literal(exact)})'))
             else:
-                conv = _cached_pcre_to_ecma2020(pattern or "")
-                body = conv.pattern
-                prefix = "" if body.startswith("^") else ".*"
-                suffix = "" if body.endswith("$") else ".*"
-                expr = _escape_smt_string(f"{prefix}({body}){suffix}")
+                try:
+                    # Selector regexes are case-insensitive in ModSecurity.
+                    conv = _cached_pcre_to_ecma2020("(?i)" + (pattern or ""))
+                except UnsupportedPatternError as exc:
+                    raise Abstracted(str(exc)) from exc
+                expr = smt_regex_literal(search_pattern(conv.pattern))
                 out.append(
-                    (slot, f'(str.in_re {slot.key} (re.from_ecma2020 "{expr}"))')
+                    (slot, f'(str.in_re {slot.key} (re.from_ecma2020 {expr}))')
                 )
         return out
 
@@ -1098,18 +1111,18 @@ class StatefulEncoder:
 
     def _target_atom(self, rule: SecRule, variable: SecRuleVariable, position: int,
                      exclusions: Sequence[TargetRef] = ()) -> str:
-        collection = variable.name.lower()
+        collection = ascii_lower(variable.name)
         if collection in STATEFUL_COLLECTIONS and variable.part:
             part = variable.part
             if len(part) > 1 and part.startswith("/") and part.endswith("/"):
                 return self._stateful_scan_atom(
                     rule, collection, part[1:-1], variable.counter, position
                 )
-            key = (collection, part.lower())
+            key = (collection, ascii_lower(part))
             # A run-time-computed name may be exactly the one asked for here,
             # so the dynamic slots have to be considered alongside the keyed
             # entry rather than instead of it.
-            dynamic = self._dynamic_matches(collection, None, exact=part.lower())
+            dynamic = self._dynamic_matches(collection, None, exact=ascii_lower(part))
 
             if variable.counter:
                 total = f"(ite (> {self._cnt(key, position)} 0) 1 0)"
@@ -1280,15 +1293,15 @@ class StatefulEncoder:
         last = 0
         for m in _MACRO_PIECE.finditer(name):
             if m.start() > last:
-                pieces.append('"' + name[last:m.start()].replace('"', '""') + '"')
-            src = (m.group(1).lower(), m.group(2).lower())
+                pieces.append(smt_string_literal(name[last:m.start()]))
+            src = (ascii_lower(m.group(1)), ascii_lower(m.group(2)))
             if src[0] in STATEFUL_COLLECTIONS and self.tx_sorts.get(src) == STRING:
                 pieces.append(self._val(src, position, record=False))
             else:
                 pieces.append(self._fresh_const(STRING))
             last = m.end()
         if last < len(name):
-            pieces.append('"' + name[last:].replace('"', '""') + '"')
+            pieces.append(smt_string_literal(name[last:]))
         if not pieces:
             return '""'
         return pieces[0] if len(pieces) == 1 else "(str.++ " + " ".join(pieces) + ")"
@@ -1329,7 +1342,7 @@ class StatefulEncoder:
             return self._val(src, position)
         if "%{" in op.rhs:
             return self._fresh_const(STRING)
-        return '"' + op.rhs.replace('"', '""') + '"'
+        return smt_string_literal(op.rhs)
 
     def _apply_setvars(self, directive: Directive, position: int, block: PositionBlock) -> None:
         fire = self._fire[position]

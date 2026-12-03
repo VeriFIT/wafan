@@ -18,6 +18,7 @@ from wafan.smt import (
     UnsupportedOperatorError,
     UnsupportedTransformError,
     is_supported_operator,
+    search_pattern,
 )
 
 CONF = Path(__file__).parent / "data" / "subsumption.conf"
@@ -204,12 +205,18 @@ class TestRxRuleToSmt:
         with pytest.raises(UnsupportedOperatorError, match="not supported"):
             rule_to_smt(rule)
 
-    def test_backslash_in_pattern_passed_through_unescaped(self):
-        # SMT-LIB2 string literals have no backslash-escape convention (a
-        # backslash is a literal character), so the pattern's backslash must
-        # reach re.from_ecma2020 unchanged for it to keep its regex meaning.
+    def test_backslash_in_pattern_written_as_unicode_escape(self):
+        # SMT-LIB decodes \uXXXX inside string literals, so a raw backslash
+        # could be rewritten before re.from_ecma2020 sees it. Every backslash
+        # is written as \u{5c}, which the lexer turns back into one backslash.
         f = rule_to_smt(make_rule(pattern=r"[a-z]:\inetpub"))
-        assert r"[a-z]:\inetpub" in f.assertion
+        assert r"[a-z]:\u{5c}inetpub" in f.assertion
+
+    def test_backslash_u_text_in_pattern_survives(self):
+        # CRS 941330 matches the text \u006C. Unescaped, the SMT lexer would
+        # turn it into the letter l.
+        f = rule_to_smt(make_rule(pattern=r"\\u006C"))
+        assert r"\u{5c}x5Cu006C" in f.assertion
 
     def test_multiple_variables_uses_or(self):
         rule = SecRule(
@@ -625,8 +632,6 @@ class TestTransformPreamble:
         assert decl.index(pct41_re) < pos_25
 
     def test_urldecodeuni_define_fun_no_axioms(self):
-        # Unrestricted urlDecodeUni enumerates ~65k passes and is impractical
-        # to build in a unit test, so always pass a small `relevant` set.
         fun_decls, axioms = transform_preamble(["urlDecodeUni"], relevant={0x41, 0x20})
         assert len(fun_decls) == 1
         assert fun_decls[0].startswith("(define-fun t_urlDecodeUni ((s String)) String")
@@ -639,11 +644,50 @@ class TestTransformPreamble:
         assert '"\\u{42}"' not in decl
 
     def test_urldecodeuni_relevant_restricts_fullwidth_pass(self):
-        # Full-width 'A' (U+FF21) decodes to ASCII 'A' (0x41).
+        # Full-width 'A' (%uFF21) decodes to ASCII 'A' (0x41).
+        from wafan.transforms.url_decode_uni import _HIGH_FF_RE, _percent_u_re
+        fullwidth_a = _percent_u_re(_HIGH_FF_RE, 0x21)
         with_a = transform_preamble(["urlDecodeUni"], relevant={0x41})[0][0]
         without_a = transform_preamble(["urlDecodeUni"], relevant={0x42})[0][0]
-        assert '"\\u{ff21}"' in with_a
-        assert '"\\u{ff21}"' not in without_a
+        assert fullwidth_a + ' "\\u{41}"' in with_a
+        assert fullwidth_a not in without_a
+
+    def test_relevant_percent_decodes_irrelevant_to_stand_in(self):
+        # A leftover '%42' could match a pattern that accepts '%', '4' and
+        # '2', so irrelevant sequences are decoded to a stand-in byte (0x00,
+        # the first irrelevant one) rather than left in the string.
+        decl = transform_preamble(["urlDecode"], relevant={0x25, 0x34, 0x32, 0x41})[0][0]
+        assert decl.count("str.replace_re_all") == 3 + 1 + 1   # 34/32/41, stand-in, %25
+        assert '"\\u{00}")' in decl
+
+    def test_irrelevant_percent_drops_passes(self):
+        # A leftover '%42' holds the irrelevant '%' and cannot match.
+        decl = transform_preamble(["urlDecode"], relevant={0x41})[0][0]
+        assert decl.count("str.replace_re_all") == 1
+        assert '"\\u{00}")' not in decl
+
+    def test_urldecodeuni_stand_in_covers_percent_u(self):
+        decl = transform_preamble(["urlDecodeUni"], relevant={0x25, 0x41})[0][0]
+        # %XX: own 0x41, stand-in, %25; %u: own 0x41 (generic + full-width
+        # 0x21 is irrelevant), stand-in, the shared '%' pass.
+        assert decl.count('"\\u{00}")') == 2
+
+    def test_relevant_ampersand_disables_html_restriction(self):
+        full = transform_preamble(["htmlEntityDecode"])[0][0]
+        restricted = transform_preamble(["htmlEntityDecode"], relevant={0x26, 0x42})[0][0]
+        assert restricted == full
+
+    def test_relevant_plus_keeps_plus_pass(self):
+        decl = transform_preamble(["urlDecode"], relevant={ord("+")})[0][0]
+        assert '(str.replace_all s "+" "\\u{20}")' in decl
+
+    def test_urldecodeuni_unrestricted_is_one_pass_per_byte(self):
+        # %uXXXX decodes to a single byte, so the definition no longer
+        # enumerates BMP code points: 256 %XX + 256 %u + 94 full-width, less
+        # one because the two '%'-producing %u forms share a pass.
+        decl = transform_preamble(["urlDecodeUni"])[0][0]
+        assert decl.count("str.replace_re_all") == 256 + 256 + 94 - 1
+        assert "\\u{100}" not in decl
 
     def test_repeated_identical_call_hits_declaration_cache(self):
         # Building a transform's declaration (especially the unrestricted
@@ -723,8 +767,10 @@ class TestTransformPreamble:
         assert any("/../" in a for a in axioms)
 
     def test_normalizepathwin_no_dotdot_axiom(self):
+        # Written through smt_string_literal: SMT-LIB has no \\\\ escape, so
+        # doubling backslashes would forbid a 6-character string instead.
         _, axioms = transform_preamble(["normalizePathWin"])
-        assert any("\\\\..\\\\" in a or "\\..\\".encode() in a.encode() for a in axioms)
+        assert any('(str.contains (t_normalizePathWin s) "\\u{5c}..\\u{5c}")' in a for a in axioms)
 
 
 class TestSmtFormulaWithPreamble:
@@ -912,11 +958,26 @@ class TestAddresses:
             '(str.in_re REQUEST_COOKIES (re.from_ecma2020 "a")))'
         )
 
+    @pytest.mark.parametrize("body, expected", [
+        ("id", ".*(?:id).*"),
+        ("^id", "(?:id).*"),
+        ("id$", ".*(?:id)"),
+        ("^id$", "(?:id)"),
+        (r"id\$", r".*(?:id\$).*"),          # escaped '$' is a literal
+        (r"id\\$", r".*(?:id\\)"),         # escaped backslash, then an anchor
+        ("^a|b$", ".*(?:^a|b$).*"),           # anchors belong to alternatives
+        ("^(a|b)", "(?:(a|b)).*"),
+        ("^[|]", "(?:[|]).*"),
+    ])
+    def test_search_pattern(self, body, expected):
+        assert search_pattern(body) == expected
+
     def test_regex_selector_searches_the_name(self):
         # ModSecurity searches the name rather than anchoring, so the
-        # pattern is padded -- on the unanchored side only.
+        # pattern is padded -- on the unanchored side only. Selector regexes
+        # are caseless.
         f = rule_to_smt(spec_rule(SecRuleVariable("ARGS", "/^id/")))
-        assert '(str.in_re ARGS_name (re.from_ecma2020 "(^id).*"))' in f.assertion
+        assert '(str.in_re ARGS_name (re.from_ecma2020 "(?:[iI][dD]).*"))' in f.assertion
 
     def test_names_view_reads_the_name_of_its_base_family(self):
         f = rule_to_smt(spec_rule(SecRuleVariable("ARGS_NAMES")))

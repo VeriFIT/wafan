@@ -8,20 +8,44 @@ from wafan import solver_setup
 
 
 class TestAssetNameFor:
+    @pytest.fixture(autouse=True)
+    def _no_version_override(self, monkeypatch):
+        monkeypatch.delenv("WAFAN_Z3_NOODLER_VERSION", raising=False)
+
     def test_linux_x86_64(self):
-        assert solver_setup.asset_name_for(("Linux", "x86_64")) == (
+        assert solver_setup.asset_name_for(("Linux", "x86_64"), "v1.6.1") == (
             "z3-noodler-ubuntu-24.04-x86_64-shared"
         )
 
     def test_macos_arm64(self):
-        assert solver_setup.asset_name_for(("Darwin", "arm64")) == (
+        assert solver_setup.asset_name_for(("Darwin", "arm64"), "v1.6.1") == (
             "z3-noodler-macos-15-arm64-shared"
         )
 
     def test_macos_intel(self):
-        assert solver_setup.asset_name_for(("Darwin", "x86_64")) == (
+        assert solver_setup.asset_name_for(("Darwin", "x86_64"), "v1.6.1") == (
             "z3-noodler-macos-15-intel-x86_64-shared"
         )
+
+    @pytest.mark.parametrize("version, platform_key, expected", [
+        ("v1.7.1", ("Darwin", "arm64"), "z3-noodler-macos-15-arm64-shared"),
+        ("v1.7.2", ("Darwin", "arm64"), "z3-noodler-macos-arm64"),
+        ("v1.8.2", ("Darwin", "arm64"), "z3-noodler-macos-arm64"),
+        ("v1.8.2", ("Linux", "x86_64"), "z3-noodler-linux-x86_64"),
+        ("v1.10.0", ("Linux", "x86_64"), "z3-noodler-linux-x86_64"),
+        ("nightly", ("Linux", "x86_64"), "z3-noodler-linux-x86_64"),
+    ])
+    def test_names_changed_in_v1_7_2(self, version, platform_key, expected):
+        assert solver_setup.asset_name_for(platform_key, version) == expected
+
+    def test_default_is_pinned_version(self):
+        assert solver_setup.asset_name_for(("Darwin", "arm64")) == (
+            solver_setup.asset_name_for(("Darwin", "arm64"), solver_setup._DEFAULT_VERSION)
+        )
+
+    def test_env_override_selects_table(self, monkeypatch):
+        monkeypatch.setenv("WAFAN_Z3_NOODLER_VERSION", "v1.8.2")
+        assert solver_setup.asset_name_for(("Darwin", "arm64")) == "z3-noodler-macos-arm64"
 
     def test_unsupported_platform_returns_none(self):
         assert solver_setup.asset_name_for(("Windows", "AMD64")) is None

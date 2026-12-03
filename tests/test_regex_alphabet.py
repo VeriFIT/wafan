@@ -2,7 +2,7 @@
 
 from wafan.regex_alphabet import extract_relevant_codepoints as ex
 
-_UNICODE_MAX = 0x10FFFF
+_UNICODE_MAX = 0xFF  # wafan's byte alphabet (see wafan.charset)
 _ALL_CODEPOINTS = set(range(0, _UNICODE_MAX + 1))
 
 

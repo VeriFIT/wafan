@@ -107,8 +107,12 @@ def html_entity_decode_fun_decl(relevant: "set[int] | None" = None) -> str:
     """Return the (define-fun t_htmlEntityDecode ...) SMT-LIB2 declaration.
 
     If *relevant* is given, only emit a pass whose decoded byte value is a
-    member of it (see module docstring).
+    member of it (see module docstring). A dropped pass leaves the entity
+    text in the string, which could match by itself, so nothing is dropped
+    when ``&`` is relevant: every entity starts with it.
     """
+    if relevant is not None and 0x26 in relevant:
+        relevant = None
     body = "s"
 
     def _keep(v: int) -> bool:

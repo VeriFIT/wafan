@@ -952,10 +952,18 @@ class TestParseGetValueOutput:
         assert result == {"x": ""}
 
     def test_escaped_quotes_in_value(self):
-        text = r'((x "say \"hello\""))'
+        # SMT-LIB doubles a quote inside a string literal.
+        text = '((x "say ""hello"""))'
         result = _parse_get_value_output(text)
         assert result is not None
         assert result["x"] == 'say "hello"'
+
+    def test_unicode_escapes_decoded_to_bytes(self):
+        # z3-noodler prints bytes outside printable ASCII as \u{..} escapes
+        # and leaves an unambiguous backslash as is.
+        text = r'((x "a\u{e9}\u{0} \ \u{5c}u{41}"))'
+        result = _parse_get_value_output(text)
+        assert result == {"x": "a\xe9\x00 \\ \\u{41}"}
 
     def test_empty_text_returns_none(self):
         assert _parse_get_value_output("") is None

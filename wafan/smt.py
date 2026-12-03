@@ -21,6 +21,11 @@ Supported operators (see _OPERATORS / is_supported_operator):
                  required to be a non-empty digit string, since
                  (str.to_int input) is -1 for any non-digit string
 
+Strings are byte strings (see :mod:`wafan.charset`): every script starts
+with :data:`SMT_PREAMBLE`, which limits SMT strings to characters 0x00-0xFF,
+and literals and patterns are written with ``smt_string_literal`` /
+``smt_regex_literal``.
+
 All operators support ``!`` negation (e.g. ``!@rx``) and the rule-level
 ``negated`` flag. A ``&`` (counter) spec is the exception: it hands the
 operator a cardinality rather than a member value, so only the numeric
@@ -43,10 +48,9 @@ Modelled precisely as a define-fun:
                     wafan.transforms.html_entity_decode for the full table
                     and pass-ordering rules.
   urlDecode       – t_urlDecode, see wafan.transforms.url_decode
-  urlDecodeUni    – t_urlDecodeUni, see wafan.transforms.url_decode_uni. One
-                    rewrite pass per decodable codepoint, so the unrestricted
-                    declaration is large; transform_preamble trims it to the
-                    codepoints a rule's pattern can match.
+  urlDecodeUni    – t_urlDecodeUni, see wafan.transforms.url_decode_uni.
+                    '%uXXXX' decodes to its low byte, as in ModSecurity; one
+                    rewrite pass per output byte.
 
 Uninterpreted functions (declared per-formula with constraining axioms):
   removeWhitespace– t_removeWhitespace: idempotent, result contains no
@@ -79,6 +83,16 @@ from .targets import (
     smt_var_name,
 )
 from .regex_alphabet import extract_relevant_codepoints_precise
+from .charset import (
+    ENCODING_OPTION,
+    ascii_lines,
+    ascii_lower,
+    ascii_split,
+    ascii_strip,
+    read_bytes_text,
+    smt_regex_literal,
+    smt_string_literal,
+)
 from .regex_conv import UnsupportedPatternError, pcre_to_ecma2020
 from .transforms.html_entity_decode import html_entity_decode_fun_decl
 from .transforms.url_decode import url_decode_fun_decl
@@ -86,6 +100,10 @@ from .transforms.url_decode_uni import url_decode_uni_fun_decl
 
 
 SMT_LOGIC = "QF_SLIA"
+
+#: Opening lines of every SMT script: the byte alphabet (see wafan.charset)
+#: and the logic.
+SMT_PREAMBLE: tuple[str, ...] = (ENCODING_OPTION, f"(set-logic {SMT_LOGIC})")
 
 
 # ---------------------------------------------------------------------------
@@ -136,13 +154,11 @@ def _empty_fixed(fn: str) -> str:
 
 
 def _no_substring(fn: str, sub: str) -> str:
-    escaped = sub.replace("\\", "\\\\")
-    return _forall(f'(not (str.contains ({fn} s) "{escaped}"))')
+    return _forall(f'(not (str.contains ({fn} s) {smt_string_literal(sub)}))')
 
 
 def _no_double(fn: str, sub: str) -> str:
-    escaped = sub.replace("\\", "\\\\")
-    return _forall(f'(not (str.contains ({fn} s) "{escaped}{escaped}"))')
+    return _forall(f'(not (str.contains ({fn} s) {smt_string_literal(sub + sub)}))')
 
 
 _REMOVE_WS_AXIOMS = (
@@ -232,9 +248,9 @@ class UnsupportedTransformError(Exception):
 def _cached_unrestricted_fun_decl(key: str) -> str:
     """Cache the unrestricted (``relevant=None``) declaration for *key*.
 
-    Building it for a codepoint-per-pass transform like ``urlDecodeUni`` is
-    expensive (~15s, ~13MB — see :mod:`wafan.transforms.url_decode_uni`), and
-    is requested identically every time a rule/chain can't contribute a
+    Building it for a byte-per-pass transform like ``urlDecodeUni`` (about
+    600 passes, ~140 KB — see :mod:`wafan.transforms.url_decode_uni`) is not
+    free, and it is requested identically every time a rule/chain can't contribute a
     restricted codepoint set. Kept in its own unbounded cache (there are only
     a handful of transform keys) so it can never be evicted by the flood of
     distinct per-pair restricted variants below.
@@ -279,7 +295,7 @@ class SmtFormula:
     def to_smt2(self) -> str:
         """Render a self-contained, check-sat-ready SMT-LIB2 string."""
         lines = [
-            f"(set-logic {SMT_LOGIC})",
+            *SMT_PREAMBLE,
             f"; rule id:{self.rule_id}",
             *self.fun_declarations,
             *self.axioms,
@@ -308,7 +324,7 @@ class SmtFormula:
         var_names = self.declared_var_names()
         get_value = "(get-value (" + " ".join(var_names) + "))"
         lines = [
-            f"(set-logic {SMT_LOGIC})",
+            *SMT_PREAMBLE,
             f"; rule id:{self.rule_id}",
             *self.fun_declarations,
             *self.axioms,
@@ -471,23 +487,8 @@ def transform_preamble(
 _smt_var_name = smt_var_name
 
 
-def _escape_smt_string(pattern: str) -> str:
-    """Escape a pattern for embedding in an SMT-LIB2 string literal.
-
-    SMT-LIB2 string literals have no backslash-escape convention — a
-    backslash is a literal character. The only special character is `"`,
-    which is escaped by doubling it (`""`), not by backslash-prefixing it.
-    Backslash-doubling here would corrupt every backslash-escaped regex
-    metacharacter (e.g. PCRE `\\.` would become `\\\\.`, which
-    re.from_ecma2020 parses as escaped-backslash + wildcard-dot instead of
-    a literal dot).
-    """
-    return pattern.replace('"', '""')
-
-
 def _rx_assertion(var_expr: str, pattern: str, negated: bool) -> str:
-    escaped = _escape_smt_string(pattern)
-    inner = f'(str.in_re {var_expr} (re.from_ecma2020 "{escaped}"))'
+    inner = f'(str.in_re {var_expr} (re.from_ecma2020 {smt_regex_literal(pattern)}))'
     return f"(not {inner})" if negated else inner
 
 
@@ -501,6 +502,13 @@ def _wrap_negated(atom: str, negated: bool) -> str:
 
 class UnsupportedOperatorError(Exception):
     """Raised when a SecRule operator cannot be converted to SMT."""
+
+
+#: Every error that means "this rule cannot be encoded", as opposed to a bug.
+#: Callers that skip such rules must catch all three: an ``@rx`` pattern or a
+#: selector regex can raise :class:`UnsupportedPatternError` (e.g. for
+#: ``\x{100}``) from deep inside the encoder.
+UNSUPPORTED_ERRORS = (UnsupportedTransformError, UnsupportedOperatorError, UnsupportedPatternError)
 
 
 @lru_cache(maxsize=1024)
@@ -571,22 +579,22 @@ def _rules_relevant_codepoints(rules: Sequence[SecRule]) -> Optional[set[int]]:
 
 
 def _op_streq(var_expr: str, argument: str, negated: bool) -> str:
-    atom = f'(= {var_expr} "{_escape_smt_string(argument)}")'
+    atom = f'(= {var_expr} {smt_string_literal(argument)})'
     return _wrap_negated(atom, negated)
 
 
 def _op_contains(var_expr: str, argument: str, negated: bool) -> str:
-    atom = f'(str.contains {var_expr} "{_escape_smt_string(argument)}")'
+    atom = f'(str.contains {var_expr} {smt_string_literal(argument)})'
     return _wrap_negated(atom, negated)
 
 
 def _op_beginswith(var_expr: str, argument: str, negated: bool) -> str:
-    atom = f'(str.prefixof "{_escape_smt_string(argument)}" {var_expr})'
+    atom = f'(str.prefixof {smt_string_literal(argument)} {var_expr})'
     return _wrap_negated(atom, negated)
 
 
 def _op_endswith(var_expr: str, argument: str, negated: bool) -> str:
-    atom = f'(str.suffixof "{_escape_smt_string(argument)}" {var_expr})'
+    atom = f'(str.suffixof {smt_string_literal(argument)} {var_expr})'
     return _wrap_negated(atom, negated)
 
 
@@ -602,15 +610,15 @@ def _op_within(var_expr: str, argument: str, negated: bool) -> str:
     # @within: matches if var_expr is a substring of one of the
     # space-separated values in argument.
     atoms = [
-        f'(str.contains "{_escape_smt_string(v)}" {var_expr})'
-        for v in argument.split()
+        f'(str.contains {smt_string_literal(v)} {var_expr})'
+        for v in ascii_split(argument)
     ]
     return _wrap_negated(_disjunction(atoms), negated)
 
 
 def _op_pm_phrases(var_expr: str, phrases: Sequence[str], negated: bool) -> str:
     atoms = [
-        f'(str.contains {var_expr} "{_escape_smt_string(v)}")'
+        f'(str.contains {var_expr} {smt_string_literal(v)})'
         for v in phrases
     ]
     return _wrap_negated(_disjunction(atoms), negated)
@@ -619,7 +627,7 @@ def _op_pm_phrases(var_expr: str, phrases: Sequence[str], negated: bool) -> str:
 def _op_pm(var_expr: str, argument: str, negated: bool) -> str:
     # @pm: matches if any of the space-separated phrases is a substring of
     # var_expr.
-    return _op_pm_phrases(var_expr, argument.split(), negated)
+    return _op_pm_phrases(var_expr, ascii_split(argument), negated)
 
 
 # ---------------------------------------------------------------------------
@@ -639,8 +647,8 @@ def _read_phrase_file(path: str) -> tuple[str, ...]:
     further split on whitespace, since a line may itself contain spaces.
     """
     phrases = []
-    for line in Path(path).read_text().splitlines():
-        line = line.strip()
+    for line in ascii_lines(read_bytes_text(path)):
+        line = ascii_strip(line)
         if not line or line.startswith("#"):
             continue
         phrases.append(line)
@@ -654,7 +662,7 @@ def _resolve_phrase_file_path(rule: SecRule) -> Path:
     file the rule was parsed from, matching ModSecurity's own resolution of
     relative data-file paths.
     """
-    path = Path(rule.operator_argument.strip())
+    path = Path(ascii_strip(rule.operator_argument))
     if not path.is_absolute() and rule.source_path is not None:
         path = rule.source_path.parent / path
     return path
@@ -676,7 +684,7 @@ _NUMERIC_OPS = {"eq": "=", "ge": ">=", "gt": ">", "le": "<=", "lt": "<"}
 def _make_numeric_op(smt_op: str):
     def _op(var_expr: str, argument: str, negated: bool) -> str:
         try:
-            value = int(argument.strip())
+            value = int(ascii_strip(argument))
         except ValueError as exc:
             raise UnsupportedOperatorError(
                 f"Operator argument '{argument}' is not an integer"
@@ -794,26 +802,76 @@ def count_symbol(ref: TargetRef) -> str:
     return f"cnt_{ref.family}__{sanitise_symbol(ref.selector)}"
 
 
+def _has_top_level_alternation(body: str) -> bool:
+    """True if ECMA *body* has a ``|`` outside every group and class."""
+    depth = 0
+    in_class = False
+    i = 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\":
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif c == "|" and depth == 0:
+            return True
+        i += 1
+    return False
+
+
+def search_pattern(body: str) -> str:
+    """Wrap ECMA *body* so a full match of the result is a search for *body*.
+
+    Only the unanchored side is padded with ``.*``, and the anchor itself is
+    dropped: ``str.in_re`` is already a full match, so ``^s`` becomes
+    ``(?:s).*``. Keeping anchors trips z3-noodler v1.6.1, which answers
+    unknown for ``(^[iI]).*`` and, worse, sat for both ``"id"`` in
+    ``^id.*`` and its negation. With a top-level ``|`` the anchors belong to
+    one alternative each, so the body is wrapped whole.
+    """
+    if _has_top_level_alternation(body):
+        return f".*(?:{body}).*"
+    core = body
+    start = core.startswith("^")
+    if start:
+        core = core[1:]
+    # A '$' is an anchor unless an odd number of backslashes precede it.
+    end = False
+    if core.endswith("$"):
+        backslashes = len(core[:-1]) - len(core[:-1].rstrip("\\"))
+        end = backslashes % 2 == 0
+    if end:
+        core = core[:-1]
+    return f"{'' if start else '.*'}(?:{core}){'' if end else '.*'}"
+
+
 def selector_predicate(ref: TargetRef, name_sym: str) -> str:
     """Constraint saying a member's name matches *ref*'s selector.
 
     A regex selector matches anywhere in the name --- ModSecurity searches
     rather than anchoring --- so the wildcards are spliced into the pattern
-    text. They cannot be added with ``re.++``/``re.*`` because
-    ``re.from_ecma2020`` is a solver extension that does not compose with the
-    standard regex constructors.
+    text (see :func:`search_pattern`). They cannot be added with
+    ``re.++``/``re.*`` because ``re.from_ecma2020`` is a solver extension that
+    does not compose with the standard regex constructors.
+
+    A regex selector is also case-insensitive: ModSecurity compiles selector
+    regexes caseless (v2 ``PCRE_CASELESS``, v3 ``VariableRegex``), so
+    ``REQUEST_HEADERS:/^X-Forwarded/`` matches the lowercased header name.
     """
     subject = f"(str.to_lower {name_sym})" if ref.fold_case else name_sym
     if ref.selector_is_regex:
-        body = _cached_pcre_to_ecma2020(ref.selector).pattern
-        # Only pad the side that is not already anchored: `.*(^s$).*` is both
-        # redundant and markedly harder for the solver than `^s$`.
-        prefix = "" if body.startswith("^") else ".*"
-        suffix = "" if body.endswith("$") else ".*"
-        pattern = _escape_smt_string(f"{prefix}({body}){suffix}")
-        return f'(str.in_re {subject} (re.from_ecma2020 "{pattern}"))'
-    literal = ref.selector.lower() if ref.fold_case else ref.selector
-    return f'(= {subject} "{_escape_smt_string(literal)}")'
+        body = _cached_pcre_to_ecma2020("(?i)" + ref.selector).pattern
+        pattern = smt_regex_literal(search_pattern(body))
+        return f'(str.in_re {subject} (re.from_ecma2020 {pattern}))'
+    literal = ascii_lower(ref.selector) if ref.fold_case else ref.selector
+    return f'(= {subject} {smt_string_literal(literal)})'
 
 
 def _counter_atom(rule: SecRule, ref: TargetRef) -> str:
@@ -830,7 +888,7 @@ def _counter_atom(rule: SecRule, ref: TargetRef) -> str:
             f"Rule {rule.rule_id}: operator '{rule.operator}' is not numeric, "
             f"so it cannot be applied to a count"
         )
-    argument = rule.operator_argument.strip()
+    argument = ascii_strip(rule.operator_argument)
     try:
         value = int(argument)
     except ValueError as exc:
