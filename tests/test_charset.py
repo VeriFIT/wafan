@@ -21,7 +21,10 @@ from wafan.analyses import (
     WitnessChecker,
 )
 from wafan.charset import (
+    ascii_lines,
     ascii_lower,
+    ascii_split,
+    ascii_strip,
     decode_smt_string,
     display_text,
     format_bytes,
@@ -79,6 +82,12 @@ class TestHelpers:
     def test_ascii_lower_leaves_latin1_alone(self):
         assert ascii_lower("ABC\xc0") == "abc\xc0"
 
+    def test_ascii_whitespace_helpers_keep_latin1_bytes(self):
+        # 'à' is C3 A0, 'Å' is C3 85: Python's own split/strip would cut them.
+        assert ascii_split(" x\xc3\xa0 \ty\xc3\x85z ") == ["x\xc3\xa0", "y\xc3\x85z"]
+        assert ascii_strip("\t\xc3\xa0 ") == "\xc3\xa0"
+        assert ascii_lines("a\xc3\x85b\r\nc\rd") == ["a\xc3\x85b", "c", "d"]
+
     def test_display_text_decodes_utf8(self):
         assert display_text("caf\xc3\xa9") == "café"
 
@@ -134,8 +143,55 @@ class TestRegexByteForm:
         assert conv(r"\\u006C") == r"\x5Cu006C"
         assert conv(r"[\\a]") == r"[\x5Ca]"
 
-    def test_case_insensitive_skips_byte_escapes(self):
+    def test_case_insensitive_skips_non_letter_byte_escapes(self):
         assert conv(r"(?i)a\xAB") == r"[aA]\xAB"
+
+    @pytest.mark.parametrize("pattern, expected", [
+        (r"(?i)\x41", r"[\x41a]"),
+        (r"(?i)\x{61}b", r"[\x61A][bB]"),
+        (r"(?i)[a-\x7a]", r"[a-\x7AA-Z]"),
+        (r"(?i)[\x41-\x43]", r"[\x41-\x43a-c]"),
+        (r"(?i)[0-9]", r"[0-9]"),
+    ])
+    def test_case_insensitive_letter_escapes(self, pattern, expected):
+        assert conv(pattern) == expected
+
+    @pytest.mark.parametrize("pattern, expected", [
+        (r"\h", r"[\x09\x20\xA0]"),
+        (r"\v", r"[\x0A-\x0D\x85]"),
+        (r"\V", r"[^\x0A-\x0D\x85]"),
+        (r"[^\H]", r"[^\x00-\x08\x0A-\x1F\x21-\x9F\xA1-\xFF]"),
+        (r"a\Rb", r"a(?:\x0D\x0A|[\x0A-\x0D\x85])b"),
+        (r"[[:space:]]", r"[\x09-\x0D\x20]"),
+        (r"\c[\cj", r"\x1B\x0A"),
+    ])
+    def test_pcre_only_escapes(self, pattern, expected):
+        assert conv(pattern) == expected
+
+    def test_newline_sequence_in_class_rejected(self):
+        with pytest.raises(UnsupportedPatternError):
+            conv(r"[\R]")
+
+    @pytest.mark.parametrize("pattern, expected", [
+        (r"(?#[)\s+", r"[\x09-\x0D\x20]+"),       # '[' in a comment
+        (r"[(?#]x", r"[(?#]x"),                   # '(?#' in a class is literal
+        (r"\c[\s", r"\x1B[\x09-\x0D\x20]"),       # \c[ is ESC, not a class
+    ])
+    def test_comments_and_control_escapes(self, pattern, expected):
+        assert conv(pattern) == expected
+
+    @pytest.mark.parametrize("pattern, expected", [
+        (r"a\?+b", r"a\?+b"),                     # escaped '?' then a real '+'
+        (r"x\Q+\E+", r"x\++"),
+        (r"a++b*+c?+d{2}+", r"a+b*c?d{2}"),       # possessive → greedy
+        (r"[+]+", r"[+]+"),
+        (r"(?:a)?+", r"(?:a)?"),
+    ])
+    def test_possessive_quantifiers(self, pattern, expected):
+        assert conv(pattern) == expected
+
+    def test_literal_caret_before_hyphen_class_escape(self):
+        assert conv(r"[a^-\s]") == r"[a^\-\x09-\x0D\x20]"
 
 
 # ---------------------------------------------------------------------------

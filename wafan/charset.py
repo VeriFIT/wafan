@@ -28,7 +28,10 @@ Two solver details make the escaping necessary:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+
+_ASCII_WS_RE = re.compile("[ \t\n\r\x0b\x0c]+")
 
 #: Highest character value in the byte model.
 BYTE_MAX = 0xFF
@@ -43,18 +46,19 @@ def read_bytes_text(path: str | Path) -> str:
     return Path(path).read_bytes().decode("latin-1")
 
 
-def display_text(s: str) -> str:
+def display_text(s: str, invalid: str = "replace") -> str:
     """Return byte string *s* as human-readable text.
 
     Rule text is held as Latin-1 (see :func:`read_bytes_text`). Decoding it
-    back as UTF-8 shows ``é`` instead of ``Ã©``; bytes that are not valid
-    UTF-8 are shown as replacement characters.
+    back as UTF-8 shows ``é`` instead of ``Ã©``. Bytes that are not valid
+    UTF-8 are handled by the codec error handler *invalid*: replacement
+    characters by default, ``"backslashreplace"`` for ``\\xHH``.
     """
     try:
         raw = s.encode("latin-1")
     except UnicodeEncodeError:
         return s  # not a byte string, e.g. built directly in Python
-    return raw.decode("utf-8", errors="replace")
+    return raw.decode("utf-8", errors=invalid)
 
 
 def ascii_lower(s: str) -> str:
@@ -65,6 +69,31 @@ def ascii_lower(s: str) -> str:
 
 
 _ASCII_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
+
+#: Whitespace as ModSecurity's C-locale ``isspace`` sees it. Python's
+#: ``str.split()``/``str.strip()`` also treat the Latin-1 characters 0x1C-0x1F,
+#: 0x85 and 0xA0 as whitespace, which would cut UTF-8 text apart: ``à`` is
+#: the bytes C3 A0 and ``Å`` is C3 85.
+ASCII_WHITESPACE = " \t\n\r\x0b\x0c"
+
+
+def ascii_strip(s: str, chars: str = ASCII_WHITESPACE) -> str:
+    """``str.strip`` that removes only *chars* (default: ASCII whitespace)."""
+    return s.strip(chars)
+
+
+def ascii_split(s: str) -> list[str]:
+    """``str.split()`` that splits only on ASCII whitespace."""
+    return [part for part in _ASCII_WS_RE.split(s) if part]
+
+
+def ascii_lines(s: str) -> list[str]:
+    """``str.splitlines()`` that breaks only at LF, CR LF and CR.
+
+    Python also breaks at 0x1C-0x1E and 0x85, which in a UTF-8 data file are
+    bytes inside a character.
+    """
+    return s.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
 def _check_byte(ch: str, what: str) -> int:

@@ -12,10 +12,9 @@ from typing import Callable, Sequence
 
 from ..parser import SecRule, group_chains
 from ..smt import (
+    UNSUPPORTED_ERRORS,
     SMT_PREAMBLE,
     SmtFormula,
-    UnsupportedOperatorError,
-    UnsupportedTransformError,
     _merge_unique,
     apply_transforms_smt,
     chain_to_smt,
@@ -234,7 +233,7 @@ class SubsumptionChecker:
 
         try:
             smt2 = subsumption_smt2(rule1, rule2)
-        except (UnsupportedTransformError, UnsupportedOperatorError) as exc:
+        except UNSUPPORTED_ERRORS as exc:
             if self._verbosity >= 1:
                 print(f"{prefix}  [{'skipped':<12}]  (unsupported transform: {exc})")
             return SubsumptionResult(rule1, rule2, SolverResult.UNKNOWN, skipped=True, skip_reason=str(exc))
@@ -326,7 +325,7 @@ class SubsumptionChecker:
             f2 = f2 if f2 is not None else chain_to_smt(chain2)
             alternatives = subsumption_alternatives(chain1, chain2, f1, f2)
             smt2 = chain_subsumption_smt2(chain1, chain2, f1, f2, alternatives)
-        except (UnsupportedTransformError, UnsupportedOperatorError) as exc:
+        except UNSUPPORTED_ERRORS as exc:
             if self._verbosity >= 1:
                 print(f"{prefix}  [{'skipped':<12}]  (unsupported transform: {exc})")
             return ChainSubsumptionResult(chain1, chain2, SolverResult.UNKNOWN, skipped=True, skip_reason=str(exc))
@@ -390,7 +389,7 @@ class SubsumptionChecker:
         for chain in chains:
             try:
                 formulas.append(chain_to_smt(chain) if _all_supported(chain) else None)
-            except (UnsupportedTransformError, UnsupportedOperatorError):
+            except UNSUPPORTED_ERRORS:
                 formulas.append(None)
 
         for i, c1 in enumerate(chains):

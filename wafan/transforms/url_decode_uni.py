@@ -25,7 +25,9 @@ Pass ordering
   Passes 2–N: '%XX' ≠ '%25' — standard percent decoding
   Pass N+1  : '%25' → '%'   — last among '%XX', prevents '%25XX' double-decode
   Passes N+2–M: '%uXXXX' and full-width '%uFFXX' whose output is not '%'
-  Last two  : the '%u' passes that output '%' ('%u..25' and '%uFF05')
+  Last      : one pass for both '%u' forms that output '%' ('%u..25' and
+              '%uFF05'). As two passes, the '%' the first emits could
+              complete a match for the second.
 
   Running '%uXXXX' after '%XX' ensures '%u002541' → '%41', not 'A': once
   '%u0025' decodes to '%' the '%41' suffix is never re-decoded because the
@@ -39,15 +41,24 @@ Pass ordering
   accepted as an unavoidable consequence of the multi-pass model.
 
 ``url_decode_uni_fun_decl`` accepts an optional ``relevant`` set of byte
-values (see :mod:`wafan.regex_alphabet`): when given, a pass is only emitted
-if the byte it decodes to is a member of it. Passes are otherwise emitted in
-the same relative order as the unrestricted case, so the pass-ordering rules
-above still apply to whatever subset is retained.
+values (see :mod:`wafan.regex_alphabet` and :mod:`wafan.transforms.url_decode`):
+when given, a byte in it keeps its own passes, and every '%XX' or '%u' form
+whose output is outside it is either left undecoded (if '%' is irrelevant)
+or decoded by one shared pass per group to a single irrelevant stand-in
+byte; both give the same match outcome. The shared pass takes the place of
+the passes it replaces, so the pass-ordering rules above still apply.
 """
 
 from __future__ import annotations
 
-from .url_decode import _smt_char_literal, _nibble_re, _url_decode_body
+from .url_decode import (
+    _nibble_re,
+    _smt_char_literal,
+    _url_decode_body,
+    hex_pairs_re,
+    irrelevant_byte,
+    stand_in_byte,
+)
 
 
 _U_RE = '(re.union (str.to_re "u") (str.to_re "U"))'
@@ -95,8 +106,11 @@ def url_decode_uni_fun_decl(relevant: "set[int] | None" = None) -> str:
 
     See the module docstring for the meaning of *relevant*.
     """
+    if irrelevant_byte(relevant) is None:
+        relevant = None
+    stand_in = stand_in_byte(relevant)
 
-    def keep(byte: int) -> bool:
+    def own_pass(byte: int) -> bool:
         return relevant is None or byte in relevant
 
     # --- Group 1: standard urlDecode passes (shared with url_decode.py) ---
@@ -106,15 +120,41 @@ def url_decode_uni_fun_decl(relevant: "set[int] | None" = None) -> str:
     # Runs after '%XX' so that '%u002541' → '%41' (not 'A'). Passes whose
     # output is '%' come last (see the module docstring).
     for low in range(256):
-        if low != _PERCENT and keep(low):
+        if low != _PERCENT and own_pass(low):
             body = _generic_pass(body, low)
     for low in range(_FULLWIDTH_LOW_FIRST, _FULLWIDTH_LOW_LAST + 1):
         out = low + _FULLWIDTH_SHIFT
-        if out != _PERCENT and keep(out):
+        if out != _PERCENT and own_pass(out):
             body = _fullwidth_pass(body, low)
 
-    if keep(_PERCENT):
-        body = _generic_pass(body, _PERCENT)
-        body = _fullwidth_pass(body, _PERCENT - _FULLWIDTH_SHIFT)
+    if stand_in is not None:
+        # Every '%u' form whose output is irrelevant, in one pass to the
+        # stand-in byte (see url_decode.py). '%' is relevant here, so it is
+        # not the stand-in, which therefore cannot complete a later match.
+        irrelevant = [b for b in range(256) if b not in relevant]
+        generic_fw = [b for b in irrelevant if _is_fullwidth_low(b)]
+        generic_any = [b for b in irrelevant if not _is_fullwidth_low(b)]
+        fullwidth = [b - _FULLWIDTH_SHIFT for b in irrelevant
+                     if _is_fullwidth_low(b - _FULLWIDTH_SHIFT)]
+        forms = [
+            f'(re.++ (str.to_re "%") {_U_RE} {high} {hex_pairs_re(lows)})'
+            for high, lows in ((_HIGH_NOT_FF_RE, generic_fw),
+                               (_HIGH_ANY_RE, generic_any),
+                               (_HIGH_FF_RE, fullwidth))
+            if lows
+        ]
+        either = forms[0] if len(forms) == 1 else f"(re.union {' '.join(forms)})"
+        body = (f'(str.replace_re_all {body} {either}'
+                f' "{_smt_char_literal(stand_in)}")')
+
+    if own_pass(_PERCENT):
+        # One pass for both '%u..25' and '%uFF05': as two passes, the '%' the
+        # first one emits could complete a match for the second, decoding
+        # '%u0025uFF05' to '%' instead of '%uFF05'.
+        high_re = _HIGH_NOT_FF_RE if _is_fullwidth_low(_PERCENT) else _HIGH_ANY_RE
+        either = (f'(re.union {_percent_u_re(high_re, _PERCENT)} '
+                  f'{_percent_u_re(_HIGH_FF_RE, _PERCENT - _FULLWIDTH_SHIFT)})')
+        body = (f'(str.replace_re_all {body} {either}'
+                f' "{_smt_char_literal(_PERCENT)}")')
 
     return f"(define-fun t_urlDecodeUni ((s String)) String {body})"

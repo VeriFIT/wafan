@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Callable, Sequence
 
 from ..parser import SecRule, group_chains
-from ..smt import SmtFormula, UnsupportedOperatorError, UnsupportedTransformError, chain_to_smt, is_supported_operator
+from ..smt import UNSUPPORTED_ERRORS, SmtFormula, chain_to_smt, is_supported_operator
 from .common import _all_supported, _chain_label, _print_smt_block, _rule_label, chain_disposition, intersection_outcome_label, rule_disposition
 from .intersection import (
     ChainIntersectionResult,
@@ -211,7 +211,7 @@ class ContradictionChecker:
         for chain, chain_supported in zip(chains, supported):
             try:
                 formulas.append(chain_to_smt(chain) if chain_supported else None)
-            except (UnsupportedTransformError, UnsupportedOperatorError):
+            except UNSUPPORTED_ERRORS:
                 formulas.append(None)
 
         for i, c1 in enumerate(chains):

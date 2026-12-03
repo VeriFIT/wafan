@@ -579,14 +579,14 @@ class TestSharedArrays:
             SecRule ARGS|!ARGS:/__utm/|REQUEST_COOKIES "@streq bad" "id:1,phase:2,pass"
         """)
         body = defs_of(enc)
-        assert '(not (str.in_re ARGS_name_1 (re.from_ecma2020 ".*(__utm).*")))' in body
+        assert '(not (str.in_re ARGS_name_1 (re.from_ecma2020 ".*(?:__[uU][tT][mM]).*")))' in body
         # the cookie disjunct must not inherit the ARGS exclusion
         assert '(and live_REQUEST_COOKIES_1 (= REQUEST_COOKIES_1 "bad"))' in body
 
     def test_regex_selector_matches_anywhere_in_the_name(self, tmp_path):
         """ModSecurity searches the name rather than anchoring to it."""
         enc = encode(tmp_path, 'SecRule REQUEST_COOKIES:/SESS/ "@streq x" "id:1,phase:2,pass"\n')
-        assert '.*(SESS).*' in defs_of(enc)
+        assert '.*(?:[Ss][Ee][Ss][Ss]).*' in defs_of(enc)
 
     def test_header_names_are_case_insensitive(self, tmp_path):
         """HTTP header names fold case; query-parameter names do not."""

@@ -39,13 +39,26 @@ an exact model of ModSecurity's single left-to-right scan. The pass ordering
 above handles the known '%25XX' corner case correctly.
 
 Both ``_url_decode_body`` and ``url_decode_fun_decl`` accept an optional
-``relevant`` set of codepoints (see :mod:`wafan.regex_alphabet`): when given,
-only passes whose decoded byte value is in that set are emitted, since a
-pass whose output character cannot affect the regex the transform result
-feeds into contributes nothing but formula size. Pass relative order is
-preserved (only irrelevant passes are dropped), so the correctness argument
-above still holds for the retained passes. ``relevant=None`` (the default)
-keeps the full 0-255 range, i.e. today's unrestricted behaviour.
+``relevant`` set of codepoints (see :mod:`wafan.regex_alphabet`): the bytes
+the pattern the result feeds can consume. A string holding any other byte
+cannot match, so every irrelevant byte has the same effect on the outcome.
+When *relevant* is given, each relevant byte keeps its own pass, and the
+irrelevant ``%XX`` sequences are handled so that the match outcome is the
+same as with the full definition:
+
+* If ``%`` is irrelevant, their passes are dropped. A leftover ``%41`` holds
+  the irrelevant ``%`` and cannot match, just like the real output's
+  irrelevant byte.
+* If ``%`` is relevant, a leftover ``%41`` could match by itself
+  (``@rx ^%41$``) where the real output ``A`` does not. They are therefore
+  decoded by one shared pass to a single irrelevant stand-in byte (see
+  :func:`irrelevant_byte`). This costs one pass, but is far cheaper for the
+  solver than the full definition.
+
+The ``+`` → space pass is dropped only if neither ``+`` nor space is
+relevant. Pass relative order is preserved, with the shared pass in place of
+the passes it replaces, so the correctness argument above still holds.
+``relevant=None`` (the default) keeps the full 0-255 range.
 """
 
 from __future__ import annotations
@@ -74,25 +87,67 @@ def _percent_re(byte: int) -> str:
     return f'(re.++ (str.to_re "%") {_nibble_re(hi)} {_nibble_re(lo)})'
 
 
+def irrelevant_byte(relevant: "set[int] | None") -> "int | None":
+    """The byte that stands in for every byte outside *relevant*.
+
+    None when nothing is irrelevant (or *relevant* is None), i.e. when the
+    full definition must be used.
+    """
+    if relevant is None:
+        return None
+    return next((b for b in range(256) if b not in relevant), None)
+
+
+def stand_in_byte(relevant: "set[int] | None") -> "int | None":
+    """The stand-in for irrelevant decoded bytes, or None if they can simply
+    be left undecoded (``%`` is irrelevant) or nothing is restricted."""
+    if relevant is None or 0x25 not in relevant:
+        return None
+    return irrelevant_byte(relevant)
+
+
+def hex_pair_re(byte: int) -> str:
+    """SMT-LIB2 regex matching both cases of the two hex digits of *byte*."""
+    return f"(re.++ {_nibble_re(byte >> 4)} {_nibble_re(byte & 0x0F)})"
+
+
+def hex_pairs_re(byte_values: "list[int]") -> str:
+    """SMT-LIB2 regex matching the hex digits of any of *byte_values*."""
+    pairs = [hex_pair_re(b) for b in byte_values]
+    return pairs[0] if len(pairs) == 1 else f"(re.union {' '.join(pairs)})"
+
+
 def _url_decode_body(inner: str, relevant: "set[int] | None" = None) -> str:
     """Build the urlDecode pass chain applied to *inner*, returning an SMT expression.
 
-    If *relevant* is given, only emit a pass for a decoded value (0x20 for the
-    '+' pass, a byte 0-255 for the '%XX' passes) that is a member of it.
+    If *relevant* is given, a '%XX' whose byte is outside it is left alone or
+    decoded by one shared pass to :func:`stand_in_byte` (see the module
+    docstring).
     """
+    if irrelevant_byte(relevant) is None:
+        relevant = None
+    stand_in = stand_in_byte(relevant)
+
+    def own_pass(byte: int) -> bool:
+        return relevant is None or byte in relevant
+
     body = inner
-    if relevant is None or 0x20 in relevant:
+    if own_pass(0x20) or own_pass(0x2B):
         body = f'(str.replace_all {body} "+" "{_smt_char_literal(0x20)}")'
     for byte in range(256):
-        if byte == 0x25:
-            continue
-        if relevant is not None and byte not in relevant:
-            continue
+        if byte != 0x25 and own_pass(byte):
+            body = (
+                f'(str.replace_re_all {body} {_percent_re(byte)}'
+                f' "{_smt_char_literal(byte)}")'
+            )
+    if stand_in is not None:
+        # Runs before the '%25' pass, like the passes it replaces.
+        others = [b for b in range(256) if b not in relevant]
         body = (
-            f'(str.replace_re_all {body} {_percent_re(byte)}'
-            f' "{_smt_char_literal(byte)}")'
+            f'(str.replace_re_all {body} (re.++ (str.to_re "%") {hex_pairs_re(others)})'
+            f' "{_smt_char_literal(stand_in)}")'
         )
-    if relevant is None or 0x25 in relevant:
+    if own_pass(0x25):
         body = (
             f'(str.replace_re_all {body} {_percent_re(0x25)}'
             f' "{_smt_char_literal(0x25)}")'

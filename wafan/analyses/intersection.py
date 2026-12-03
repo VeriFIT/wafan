@@ -12,10 +12,9 @@ from typing import Callable, Sequence
 
 from ..parser import SecRule, group_chains
 from ..smt import (
+    UNSUPPORTED_ERRORS,
     SMT_PREAMBLE,
     SmtFormula,
-    UnsupportedOperatorError,
-    UnsupportedTransformError,
     _merge_unique,
     apply_transforms_smt,
     chain_to_smt,
@@ -214,7 +213,7 @@ class IntersectionChecker:
 
         try:
             smt2 = intersection_smt2(rule1, rule2)
-        except (UnsupportedTransformError, UnsupportedOperatorError) as exc:
+        except UNSUPPORTED_ERRORS as exc:
             if self._verbosity >= 1:
                 print(f"{prefix}  [{'skipped':<12}]  (unsupported transform: {exc})")
             return IntersectionResult(rule1, rule2, SolverResult.UNKNOWN, skipped=True, skip_reason=str(exc))
@@ -306,7 +305,7 @@ class IntersectionChecker:
         try:
             alternatives = chain_common_witness(chain1, chain2)
             smt2 = chain_intersection_smt2(chain1, chain2, f1, f2, alternatives)
-        except (UnsupportedTransformError, UnsupportedOperatorError) as exc:
+        except UNSUPPORTED_ERRORS as exc:
             if self._verbosity >= 1:
                 print(f"{prefix}  [{'skipped':<12}]  (unsupported transform: {exc})")
             return ChainIntersectionResult(chain1, chain2, SolverResult.UNKNOWN, skipped=True, skip_reason=str(exc))
@@ -368,7 +367,7 @@ class IntersectionChecker:
         for chain, chain_supported in zip(chains, supported):
             try:
                 formulas.append(chain_to_smt(chain) if chain_supported else None)
-            except (UnsupportedTransformError, UnsupportedOperatorError):
+            except UNSUPPORTED_ERRORS:
                 formulas.append(None)
 
         for i, c1 in enumerate(chains):

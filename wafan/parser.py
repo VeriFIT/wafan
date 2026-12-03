@@ -8,7 +8,7 @@ from typing import Any
 
 import msc_pyparser
 
-from .charset import read_bytes_text
+from .charset import ascii_strip, read_bytes_text
 
 
 @dataclass
@@ -89,11 +89,11 @@ def _parse_action_string(spec: str) -> list[SecRuleAction]:
     """Parse a comma-separated action list, e.g. "phase:2,deny,t:none"."""
     actions: list[SecRuleAction] = []
     for part in spec.split(","):
-        part = part.strip()
+        part = ascii_strip(part)
         if not part:
             continue
         name, sep, arg = part.partition(":")
-        actions.append(SecRuleAction(name=name.strip(), arg=arg.strip() if sep else ""))
+        actions.append(SecRuleAction(name=ascii_strip(name), arg=ascii_strip(arg) if sep else ""))
     return actions
 
 
@@ -132,14 +132,14 @@ def _parse_target_spec(spec: str) -> tuple[bool, SecRuleVariable]:
     Returns (remove, variable) where ``remove`` is True if the target is
     prefixed with "!" (i.e. it should be removed from the rule's variables).
     """
-    spec = spec.strip()
+    spec = ascii_strip(spec)
     remove = spec.startswith("!")
     if remove:
         spec = spec[1:]
     elif spec.startswith("+") or spec.startswith("-"):
         spec = spec[1:]
     name, sep, part = spec.partition(":")
-    return remove, SecRuleVariable(name=name.strip(), part=part.strip() if sep else "")
+    return remove, SecRuleVariable(name=ascii_strip(name), part=ascii_strip(part) if sep else "")
 
 
 def _parse_update_target(raw: dict[str, Any]) -> tuple[str, list[tuple[bool, SecRuleVariable]]]:
@@ -151,7 +151,7 @@ def _parse_update_target(raw: dict[str, Any]) -> tuple[str, list[tuple[bool, Sec
     targets: list[tuple[bool, SecRuleVariable]] = []
     for arg in args[1:]:
         for spec in arg.split("|"):
-            spec = spec.strip()
+            spec = ascii_strip(spec)
             if spec:
                 targets.append(_parse_target_spec(spec))
     return rule_id, targets

@@ -37,7 +37,7 @@ from typing import Iterable, Sequence
 
 import msc_pyparser
 
-from .charset import read_bytes_text
+from .charset import ascii_lower, ascii_strip, read_bytes_text
 from .parser import (
     DEFAULT_PHASE,
     SecRule,
@@ -106,22 +106,23 @@ _SETVAR_RE = re.compile(r"^(?P<bang>!)?(?P<coll>[A-Za-z_]+)\.(?P<name>[^=]+?)(?:
 
 def parse_setvar(arg: str) -> SetVarOp | None:
     """Parse a ``setvar`` action argument; return None if unrecognised."""
-    m = _SETVAR_RE.match(arg.strip().strip("'\""))
+    m = _SETVAR_RE.match(ascii_strip(ascii_strip(arg), "'\""))
     if m is None:
         return None
-    coll = m.group("coll").lower()
-    name = m.group("name").strip().lower()
+    # ModSecurity folds names with C-locale tolower: ASCII letters only.
+    coll = ascii_lower(m.group("coll"))
+    name = ascii_lower(ascii_strip(m.group("name")))
     if m.group("bang"):
         return SetVarOp(coll, name, "unset", "")
     rhs = m.group("rhs")
     if rhs is None or rhs == "":
         # `setvar:tx.foo` with no value sets it to 1.
         return SetVarOp(coll, name, "set", "1")
-    rhs = rhs.strip()
+    rhs = ascii_strip(rhs)
     if rhs.startswith("+"):
-        return SetVarOp(coll, name, "inc", rhs[1:].strip())
+        return SetVarOp(coll, name, "inc", ascii_strip(rhs[1:]))
     if rhs.startswith("-"):
-        return SetVarOp(coll, name, "dec", rhs[1:].strip())
+        return SetVarOp(coll, name, "dec", ascii_strip(rhs[1:]))
     return SetVarOp(coll, name, "set", rhs)
 
 

@@ -31,7 +31,7 @@ from .analyses.stateful import (
     SUBSUMPTION,
     StatefulPairChecker,
 )
-from .charset import read_bytes_text
+from .charset import display_text, read_bytes_text
 from .parser import group_chains, parse_file
 from .ruleset import Ruleset
 from .solver_setup import ensure_z3_noodler
@@ -446,12 +446,29 @@ def _run_contradiction(confs: list[Path], solver: SubprocessSolver, verbosity: i
     return 0
 
 
+def _json_model(model):
+    """A witness model for JSON: ``model`` is readable text, ``model_hex`` exact.
+
+    Values are byte strings (see :mod:`wafan.charset`). ``model`` decodes them
+    as UTF-8 so ``é`` shows as ``é`` rather than ``Ã©``, with invalid bytes as
+    ``\\xHH``; ``model_hex`` gives every string value's bytes in hex, which
+    is unambiguous even when the value contains a backslash.
+    """
+    if model is None:
+        return None, None
+    text = {k: display_text(v, invalid="backslashreplace") if isinstance(v, str) else v
+            for k, v in model.items()}
+    hexed = {k: v.encode("latin-1").hex() for k, v in model.items() if isinstance(v, str)}
+    return text, hexed
+
+
 def _witness_result_json(res) -> dict:
     outcome = {
         SolverResult.SAT: "sat",
         SolverResult.UNSAT: "unsat",
         SolverResult.UNKNOWN: "unknown",
     }[res.result]
+    model, model_hex = _json_model(res.model)
     return {
         "chain": _chain_ids(res.chain),
         "label": _chain_label(res.chain, pat_width=50),
@@ -460,7 +477,8 @@ def _witness_result_json(res) -> dict:
         "skip_reason": res.skip_reason,
         "elapsed_sec": round(res.elapsed_sec, 3),
         "error": res.error,
-        "model": res.model,
+        "model": model,
+        "model_hex": model_hex,
     }
 
 

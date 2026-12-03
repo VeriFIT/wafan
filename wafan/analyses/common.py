@@ -53,7 +53,7 @@ def _rule_label(rule: SecRule, pat_width: int = 35) -> str:
     """
     var_names = [
         f"{'&' if v.counter else ''}{'!' if v.negated else ''}{v.name}"
-        + (f":{v.part}" if v.part else "")
+        + (f":{display_text(v.part)}" if v.part else "")
         for v in rule.variables
     ]
     if len(var_names) > 3:
