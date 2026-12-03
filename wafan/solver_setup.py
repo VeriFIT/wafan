@@ -26,21 +26,51 @@ _DOWNLOAD_TIMEOUT_SECONDS = 30
 
 _REPO = "VeriFIT/z3-noodler"
 
-#: (system, machine) -> release asset name, per https://github.com/VeriFIT/z3-noodler/releases
-_ASSETS = {
+#: (system, machine) -> release asset name, per https://github.com/VeriFIT/z3-noodler/releases.
+#: Releases v1.5.1 to v1.7.1 use these names.
+_LEGACY_ASSETS = {
     ("Linux", "x86_64"): "z3-noodler-ubuntu-24.04-x86_64-shared",
     ("Darwin", "arm64"): "z3-noodler-macos-15-arm64-shared",
     ("Darwin", "x86_64"): "z3-noodler-macos-15-intel-x86_64-shared",
 }
+
+#: Names from v1.7.2 on. v1.8.1 and later publish no macOS x86_64 binary; the
+#: download then fails and wafan falls back to a system solver.
+_ASSETS = {
+    ("Linux", "x86_64"): "z3-noodler-linux-x86_64",
+    ("Darwin", "arm64"): "z3-noodler-macos-arm64",
+    ("Darwin", "x86_64"): "z3-noodler-macos-x86_64",
+}
+
+#: First release that uses the names in :data:`_ASSETS`.
+_RENAMED_IN = (1, 7, 2)
 
 
 def current_platform_key() -> tuple[str, str]:
     return (platform.system(), platform.machine())
 
 
-def asset_name_for(platform_key: tuple[str, str] | None = None) -> str | None:
-    """Return the release asset name for a (system, machine) pair, or None if unsupported."""
-    return _ASSETS.get(platform_key or current_platform_key())
+def _version_tuple(version: str) -> tuple[int, ...] | None:
+    """``"v1.8.2"`` -> ``(1, 8, 2)``; None if *version* is not such a tag."""
+    try:
+        return tuple(int(part) for part in version.lstrip("v").split("."))
+    except ValueError:
+        return None
+
+
+def asset_name_for(
+    platform_key: tuple[str, str] | None = None, version: str | None = None,
+) -> str | None:
+    """Return the release asset name for a (system, machine) pair, or None if unsupported.
+
+    The names changed in v1.7.2, so they depend on *version* (default: the
+    pinned release, or $WAFAN_Z3_NOODLER_VERSION). A tag that is not
+    ``vX.Y.Z`` is assumed to be recent.
+    """
+    version = version or os.environ.get("WAFAN_Z3_NOODLER_VERSION", _DEFAULT_VERSION)
+    parsed = _version_tuple(version)
+    table = _LEGACY_ASSETS if parsed is not None and parsed < _RENAMED_IN else _ASSETS
+    return table.get(platform_key or current_platform_key())
 
 
 def cache_dir() -> Path:
@@ -63,11 +93,11 @@ def ensure_z3_noodler(version: str | None = None, quiet: bool = False) -> Path |
     Returns None if the current platform has no published binary or the
     download fails; callers should fall back to a system-installed solver.
     """
-    asset = asset_name_for()
+    version = version or os.environ.get("WAFAN_Z3_NOODLER_VERSION", _DEFAULT_VERSION)
+    asset = asset_name_for(None, version)
     if asset is None:
         return None
 
-    version = version or os.environ.get("WAFAN_Z3_NOODLER_VERSION", _DEFAULT_VERSION)
     dest_dir = cache_dir() / version
     dest = dest_dir / asset
     if dest.is_file() and dest.stat().st_size > 0:
