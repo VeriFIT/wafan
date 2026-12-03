@@ -12,7 +12,7 @@ from typing import Callable, Sequence
 
 from ..parser import SecRule, group_chains
 from ..smt import (
-    SMT_LOGIC,
+    SMT_PREAMBLE,
     SmtFormula,
     UnsupportedOperatorError,
     UnsupportedTransformError,
@@ -67,7 +67,7 @@ def subsumption_smt2(rule1: SecRule, rule2: SecRule) -> str:
     assert2 = f"(not {_operator_assertion(rule2, var_expr2)})"
 
     lines = [
-        f"(set-logic {SMT_LOGIC})",
+        *SMT_PREAMBLE,
         f"; subsumption check: rule {rule1.rule_id} subsumed by rule {rule2.rule_id}?",
         "; UNSAT => subsumed  |  SAT => not subsumed (witness exists)",
         *fun_decls,
@@ -159,7 +159,7 @@ def chain_subsumption_smt2(
     )
 
     lines = [
-        f"(set-logic {SMT_LOGIC})",
+        *SMT_PREAMBLE,
         f"; chain subsumption check: chain {chain1[0].rule_id} subsumed by chain {chain2[0].rule_id}?",
         "; UNSAT => subsumed  |  SAT => not subsumed (witness exists)",
         *fun_decls,

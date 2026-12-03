@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
+from ..charset import display_text
 from ..parser import SecRule
 from ..smt import (
     _merge_unique,
@@ -59,7 +60,7 @@ def _rule_label(rule: SecRule, pat_width: int = 35) -> str:
         vars_str = ",".join(var_names[:3]) + ",..."
     else:
         vars_str = ",".join(var_names)
-    pat = rule.operator_argument
+    pat = display_text(rule.operator_argument)
     if len(pat) > pat_width:
         pat = pat[:pat_width - 3] + "..."
     op = rule.operator

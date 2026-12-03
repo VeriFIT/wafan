@@ -37,6 +37,7 @@ from typing import Iterable, Sequence
 
 import msc_pyparser
 
+from .charset import read_bytes_text
 from .parser import (
     DEFAULT_PHASE,
     SecRule,
@@ -306,7 +307,7 @@ def parse_directives(paths: str | Path | Sequence[str | Path]) -> list[Directive
     for path in paths:
         conf_path = Path(path)
         parser = msc_pyparser.MSCParser()
-        parser.parser.parse(conf_path.read_text(), lexer=msc_pyparser.MSCLexer().lexer)
+        parser.parser.parse(read_bytes_text(conf_path), lexer=msc_pyparser.MSCLexer().lexer)
 
         for entry in parser.configlines:
             etype = entry.get("type")

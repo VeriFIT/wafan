@@ -5,6 +5,22 @@ function expects ECMA2020 syntax.  This module performs a best-effort,
 source-level translation of the constructs that commonly appear in OWASP CRS
 and similar rule sets.
 
+ModSecurity compiles patterns without PCRE's UTF mode, so a pattern works on
+bytes; wafan keeps that model (see :mod:`wafan.charset`). Before the syntax
+conversions below, the pattern is put into byte form:
+
+  a. ``\\Q…\\E`` literal-escape blocks → each character individually escaped,
+     and POSIX bracket expressions ``[[:class:]]`` → ECMA2020 ranges.
+  b. Every byte 0x80-0xFF, written raw or as an identity escape, becomes the
+     ECMA escape ``\\xHH``. A raw ``é`` (``\\xC3\\xA9``) therefore stays two
+     bytes, exactly as in PCRE byte mode, also inside a class and before a
+     quantifier. ``\\x{H…}`` and short ``\\xH`` become ``\\xHH``; above
+     0xFF raises ``UnsupportedPatternError``, as PCRE does without UTF mode.
+  c. ``\\s`` / ``\\S`` → explicit ASCII whitespace classes. ECMA's ``\\s``
+     also matches ``\\xA0``, PCRE's does not.
+  d. A ``]`` right after ``[`` or ``[^`` (literal in PCRE, an empty class in
+     ECMA) is escaped.
+
 Conversions applied (in order):
   1. Inline flag groups ``(?flags)`` → expanded in-place:
        ``i`` (case-insensitive) — each letter is replaced by a two-element
@@ -15,14 +31,11 @@ Conversions applied (in order):
            which may affect ``^``/``$`` and ``.`` semantics).
        ``x`` (verbose) — raises ``UnsupportedPatternError``.
   2. Named capture groups ``(?P<name>…)`` → ``(?<name>…)``.
-  3. Wide hex escapes ``\\x{HHHH}`` → ``\\u{HHHH}``.
-  4. POSIX bracket expressions ``[[:class:]]`` → equivalent ECMA2020 ranges.
-  5. Atomic groups ``(?>…)`` → ``(?:…)`` (semantics approximated; warning).
-  6. Possessive quantifiers ``*+``, ``++``, ``?+``, ``{n}+`` → greedy
+  3. Atomic groups ``(?>…)`` → ``(?:…)`` (semantics approximated; warning).
+  4. Possessive quantifiers ``*+``, ``++``, ``?+``, ``{n}+`` → greedy
      equivalents (semantics approximated; warning).
-  7. ``\\Q…\\E`` literal-escape blocks → each character individually escaped.
-  8. Inline comments ``(?#…)`` → removed.
-  9. ``\\A`` → ``^``, ``\\Z`` / ``\\z`` → ``$``.
+  5. Inline comments ``(?#…)`` → removed.
+  6. ``\\A`` → ``^``, ``\\Z`` / ``\\z`` → ``$``.
 """
 
 from __future__ import annotations
@@ -217,6 +230,119 @@ def _make_case_insensitive(pattern: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Byte form
+# ---------------------------------------------------------------------------
+
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+# PCRE's \s without UCP: tab, LF, VT, FF, CR and space (bytes 09-0D, 20).
+_SPACE_ITEMS = r"\x09-\x0D\x20"
+# Its complement over the byte alphabet, for \S inside a class.
+_NOT_SPACE_ITEMS = r"\x00-\x08\x0E-\x1F\x21-\xFF"
+
+
+def _byte_escape(code: int) -> str:
+    return f"\\x{code:02X}"
+
+
+def _to_byte_form(pattern: str) -> str:
+    """Rewrite *pattern* so every character it denotes is a byte.
+
+    See steps b-d in the module docstring. The result is pure ASCII, which
+    :func:`wafan.charset.smt_regex_literal` requires.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(pattern)
+    in_class = False
+
+    while i < n:
+        c = pattern[i]
+
+        if c == "\\" and i + 1 < n:
+            nc = pattern[i + 1]
+            if nc == "x":
+                if i + 2 < n and pattern[i + 2] == "{":
+                    end = pattern.find("}", i + 3)
+                    digits = pattern[i + 3:end] if end != -1 else ""
+                    if not digits or not set(digits) <= _HEX_DIGITS:
+                        raise UnsupportedPatternError(
+                            f"malformed hex escape in pattern {pattern!r}"
+                        )
+                    code = int(digits, 16)
+                    if code > 0xFF:
+                        raise UnsupportedPatternError(
+                            f"\\x{{{digits}}} is above 0xFF; ModSecurity runs PCRE "
+                            "without UTF mode, where such escapes are rejected"
+                        )
+                    out.append(_byte_escape(code))
+                    i = end + 1
+                    continue
+                # PCRE's \x takes up to two hex digits (\x7 is 0x07, a bare
+                # \x is NUL); ECMA needs exactly two.
+                j = i + 2
+                while j < n and j < i + 4 and pattern[j] in _HEX_DIGITS:
+                    j += 1
+                digits = pattern[i + 2:j]
+                out.append(_byte_escape(int(digits, 16) if digits else 0))
+                i = j
+                continue
+            if nc in "sS":
+                if not in_class:
+                    out.append(f"[{_SPACE_ITEMS}]" if nc == "s" else f"[^{_SPACE_ITEMS}]")
+                    i += 2
+                    continue
+                # Inside a class the expansion is a list of ranges, so a '-'
+                # next to it must stay a literal hyphen: in PCRE a class
+                # escape cannot be a range endpoint.
+                if out and out[-1] == "-" and len(out) >= 2 and out[-2] not in ("[", "^"):
+                    out[-1] = "\\-"
+                out.append(_SPACE_ITEMS if nc == "s" else _NOT_SPACE_ITEMS)
+                i += 2
+                if i < n and pattern[i] == "-" and i + 1 < n and pattern[i + 1] != "]":
+                    out.append("\\-")
+                    i += 1
+                continue
+            if ord(nc) > 0x7F:
+                # An identity escape of a byte is that byte.
+                out.append(_byte_escape(ord(nc)))
+                i += 2
+                continue
+            out.append(c + nc)
+            i += 2
+            continue
+
+        if ord(c) > 0x7F:
+            if ord(c) > 0xFF:
+                raise UnsupportedPatternError(
+                    f"pattern {pattern!r} contains {c!r}, which is not a byte"
+                )
+            out.append(_byte_escape(ord(c)))
+            i += 1
+            continue
+
+        if not in_class and c == "[":
+            in_class = True
+            out.append(c)
+            i += 1
+            if i < n and pattern[i] == "^":
+                out.append("^")
+                i += 1
+            if i < n and pattern[i] == "]":
+                out.append("\\]")
+                i += 1
+            continue
+
+        if in_class and c == "]":
+            in_class = False
+
+        out.append(c)
+        i += 1
+
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------
 # Remaining conversion helpers
 # ---------------------------------------------------------------------------
 
@@ -312,6 +438,14 @@ def pcre_to_ecma2020(pattern: str) -> ConversionResult:
     """
     warnings: list[str] = []
 
+    # a. Literal blocks and POSIX classes first, so the byte pass below sees
+    #    plain characters and no nested brackets.
+    pattern = _convert_quoted_blocks(pattern)
+    pattern = _convert_posix_classes(pattern, warnings)
+
+    # b-d. Byte form: high bytes and \x{..} as \xHH, PCRE's \s, a leading ].
+    pattern = _to_byte_form(pattern)
+
     # 1. Extract inline flags; expand (?i) in-place.
     pattern, flags = _extract_inline_flags(pattern, warnings)
 
@@ -328,25 +462,16 @@ def pcre_to_ecma2020(pattern: str) -> ConversionResult:
     # 2. Named capture groups (?P<name>…) → (?<name>…)
     pattern = re.sub(r"\(\?P<([^>]+)>", r"(?<\1>", pattern)
 
-    # 3. Wide hex escapes \x{HHHH} → \u{HHHH}
-    pattern = re.sub(r"\\x\{([0-9a-fA-F]+)\}", r"\\u{\1}", pattern)
-
-    # 4. POSIX bracket expressions
-    pattern = _convert_posix_classes(pattern, warnings)
-
-    # 5. Atomic groups
+    # 3. Atomic groups
     pattern = _convert_atomic_groups(pattern, warnings)
 
-    # 6. Possessive quantifiers
+    # 4. Possessive quantifiers
     pattern = _convert_possessive_quantifiers(pattern, warnings)
 
-    # 7. \Q…\E literal blocks
-    pattern = _convert_quoted_blocks(pattern)
-
-    # 8. Inline comments (?#…)
+    # 5. Inline comments (?#…)
     pattern = re.sub(r"\(\?#[^)]*\)", "", pattern)
 
-    # 9. PCRE-only anchors
+    # 6. PCRE-only anchors
     pattern = _convert_anchors(pattern)
 
     return ConversionResult(pattern=pattern, warnings=warnings)

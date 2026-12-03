@@ -1,4 +1,7 @@
-"""Extract the set of Unicode codepoints relevant to a regex.
+"""Extract the set of codepoints relevant to a regex.
+
+wafan works on bytes (see :mod:`wafan.charset`), so every codepoint here is a
+byte value 0x00-0xFF.
 
 Parses a Python-flavoured regex with the internal :mod:`re._parser` module and
 walks the resulting AST, collecting every codepoint the pattern can match:
@@ -11,14 +14,14 @@ walks the resulting AST, collecting every codepoint the pattern can match:
   since these denote effectively unbounded/huge Unicode categories that
   cannot be enumerated exactly;
 * for a *negated* class (``[^...]`` / ``NOT_LITERAL``), the full complement
-  of its explicit contents over the whole Unicode range ``0x0-0x10FFFF`` —
+  of its explicit contents over the byte range ``0x00-0xFF`` —
   i.e. every codepoint that is *not* listed, since that is exactly what the
   negated class matches;
 * under the ``IGNORECASE`` flag (``(?i)``, global or scoped via
   ``(?i:...)``), every literal/range codepoint also contributes its
   opposite-case counterpart, since that is what actually matches at runtime;
-* ``.`` (``ANY``) contributes every Unicode codepoint except ``\\n`` (0x0A),
-  or literally every codepoint (including ``\\n``) under the ``DOTALL`` flag
+* ``.`` (``ANY``) contributes every byte except ``\\n`` (0x0A),
+  or literally every byte (including ``\\n``) under the ``DOTALL`` flag
   (``(?s)``, global or scoped via ``(?s:...)``) — matching what ``.``
   actually matches at runtime;
 * both branches of a conditional group (``(?(id)yes|no)`` / ``GROUPREF_EXISTS``)
@@ -41,9 +44,11 @@ except ImportError:  # Python < 3.11: internals live in top-level modules.
     import sre_constants as _sre
     import sre_parse as _sre_parse
 
+from .charset import BYTE_MAX
+
 __all__ = ["extract_relevant_codepoints", "extract_relevant_codepoints_precise"]
 
-_UNICODE_MAX = 0x10FFFF  # highest valid Unicode codepoint (inclusive)
+_ALPHABET_MAX = BYTE_MAX  # highest character in wafan's byte model (inclusive)
 
 # Representative codepoints for predefined character classes. Each entry maps
 # to a handful of boundary codepoints (endpoints of the underlying ranges)
@@ -66,15 +71,15 @@ _CATEGORY_CODEPOINTS: dict[int, tuple[int, ...]] = {
 # Opcodes that carry a nested SubPattern (or list of SubPatterns) to recurse into.
 _SUBPATTERN_OPS = {_sre.ASSERT, _sre.ASSERT_NOT, _sre.MAX_REPEAT, _sre.MIN_REPEAT}
 
-# The full Unicode codepoint space, built lazily (only once a negated class is
-# actually encountered) since it is ~1.1M entries.
+# The full byte alphabet, built lazily (only once a negated class is actually
+# encountered).
 _full_unicode_cache: set[int] | None = None
 
 
 def _full_unicode() -> set[int]:
     global _full_unicode_cache
     if _full_unicode_cache is None:
-        _full_unicode_cache = set(range(0, _UNICODE_MAX + 1))
+        _full_unicode_cache = set(range(0, _ALPHABET_MAX + 1))
     return _full_unicode_cache
 
 
@@ -88,11 +93,12 @@ def _case_variants(cp: int) -> set[int]:
         variants.add(ord(lower))
     if len(upper) == 1:
         variants.add(ord(upper))
-    return variants
+    # e.g. 'ÿ'.upper() is U+0178, which is not a byte.
+    return {v for v in variants if v <= _ALPHABET_MAX}
 
 
 def extract_relevant_codepoints(pattern: str, flags: int = 0) -> set[int]:
-    """Return the set of Unicode codepoints (as ints) relevant to *pattern*.
+    """Return the set of codepoints (byte values, as ints) relevant to *pattern*.
 
     See module docstring for exactly what is collected. Constructs with no
     fixed codepoint (anchors, backreferences) are ignored.

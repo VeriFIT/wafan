@@ -13,6 +13,8 @@ import time
 from enum import Enum
 from typing import Protocol
 
+from ..charset import decode_smt_string
+
 
 class SolverResult(Enum):
     SAT = "sat"        # counterexample found → not subsumed
@@ -154,10 +156,10 @@ def _parse_get_value_output(text: str) -> dict[str, str] | None:
     Returns None if parsing fails.
     """
     result: dict[str, str] = {}
-    for m in _re.finditer(r'\((\w+)\s+"((?:[^"\\]|\\.)*)"\)', text):
-        name = m.group(1)
-        value = m.group(2).replace('\\"', '"').replace("\\\\", "\\")
-        result[name] = value
+    # SMT-LIB writes a quote inside a string as "" and other characters as
+    # \u{…} escapes; decode both so the value is the actual byte string.
+    for m in _re.finditer(r'\((\w+)\s+"((?:[^"]|"")*)"\)', text):
+        result[m.group(1)] = decode_smt_string(m.group(2))
     for m in _re.finditer(r"\((\w+)\s+(-?\d+)\)", text):
         result.setdefault(m.group(1), m.group(2))
     return result if result else None

@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -30,6 +31,7 @@ from .analyses.stateful import (
     SUBSUMPTION,
     StatefulPairChecker,
 )
+from .charset import read_bytes_text
 from .parser import group_chains, parse_file
 from .ruleset import Ruleset
 from .solver_setup import ensure_z3_noodler
@@ -760,6 +762,24 @@ def _run_stateful_pairs(
     return 0
 
 
+_UNICODE_MAP_RE = re.compile(r"^\s*SecUnicodeMapFile\b", re.IGNORECASE | re.MULTILINE)
+
+
+def _warn_unicode_map(confs: list[Path]) -> None:
+    """Note on stderr that ``SecUnicodeMapFile`` is not modelled.
+
+    With a map file, ModSecurity's urlDecodeUni translates ``%uXXXX`` through
+    the map; wafan always takes the low byte, as ModSecurity does without one.
+    """
+    for conf in confs:
+        if _UNICODE_MAP_RE.search(read_bytes_text(conf)):
+            print(
+                f"note: {conf} sets SecUnicodeMapFile; wafan ignores it and "
+                "decodes %uXXXX in t:urlDecodeUni to its low byte",
+                file=sys.stderr,
+            )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -776,6 +796,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {label} is not a file", file=sys.stderr)
         return 1
 
+    _warn_unicode_map(args.conf)
     solver = _make_solver(args)
     verbosity = 2 if args.verbose2 else (1 if args.verbose else 0)
 

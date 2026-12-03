@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
+from ..charset import format_bytes
 from ..parser import SecRule, group_chains
 from ..smt import (
     SmtFormula,
@@ -89,7 +90,7 @@ class WitnessResult:
         """Return a human-readable representation of the model."""
         if not self.model:
             return "    (no model)"
-        return "\n".join(f"    {k} = {v!r}" for k, v in self.model.items())
+        return "\n".join(f"    {k} = {format_bytes(v)}" for k, v in self.model.items())
 
 
 @dataclass
@@ -118,7 +119,7 @@ class ChainWitnessResult:
         """Return a human-readable representation of the model."""
         if not self.model:
             return "    (no model)"
-        return "\n".join(f"    {k} = {v!r}" for k, v in self.model.items())
+        return "\n".join(f"    {k} = {format_bytes(v)}" for k, v in self.model.items())
 
 
 class WitnessChecker:

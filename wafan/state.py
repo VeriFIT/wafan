@@ -75,10 +75,10 @@ from .ruleset import (
     Ruleset,
     SetVarOp,
 )
+from .charset import smt_regex_literal, smt_string_literal
 from .smt import (
-    SMT_LOGIC,
+    SMT_PREAMBLE,
     _cached_pcre_to_ecma2020,
-    _escape_smt_string,
     UnsupportedOperatorError,
     UnsupportedTransformError,
     _normalize_operator,
@@ -415,9 +415,9 @@ class StateEncoding:
     globals: list[str]                      # request variable/counter declarations
     global_definitions: list[str]            # e.g. counter non-negativity
     # Transform declarations, keyed by transform name rather than flattened, so
-    # script() can emit only the ones the sliced prefix actually uses. This
-    # matters a lot: the unrestricted `urlDecodeUni` definition alone is ~13 MB,
-    # and piping it on every query dominates everything else.
+    # script() can emit only the ones the sliced prefix actually uses: the
+    # unrestricted decode definitions are hundreds of passes each (about
+    # 140 KB for `urlDecodeUni`), and piping them on every query adds up.
     fun_declarations_by_key: dict[str, str]
     axioms_by_key: dict[str, list[str]]
     transform_keys_by_position: dict[int, set[str]]
@@ -596,7 +596,7 @@ class StateEncoding:
                 if key not in transforms:
                     transforms.append(key)
 
-        lines = [f"(set-logic {SMT_LOGIC})"]
+        lines = [*SMT_PREAMBLE]
         for key in transforms:
             decl = self.fun_declarations_by_key.get(key)
             if decl:
@@ -1030,15 +1030,15 @@ class StatefulEncoder:
             if slot.collection != collection:
                 continue
             if exact is not None:
-                out.append((slot, f'(= {slot.key} "{_escape_smt_string(exact)}")'))
+                out.append((slot, f'(= {slot.key} {smt_string_literal(exact)})'))
             else:
                 conv = _cached_pcre_to_ecma2020(pattern or "")
                 body = conv.pattern
                 prefix = "" if body.startswith("^") else ".*"
                 suffix = "" if body.endswith("$") else ".*"
-                expr = _escape_smt_string(f"{prefix}({body}){suffix}")
+                expr = smt_regex_literal(f"{prefix}({body}){suffix}")
                 out.append(
-                    (slot, f'(str.in_re {slot.key} (re.from_ecma2020 "{expr}"))')
+                    (slot, f'(str.in_re {slot.key} (re.from_ecma2020 {expr}))')
                 )
         return out
 

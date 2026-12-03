@@ -717,7 +717,7 @@ class TestScript:
     def test_script_is_well_formed(self, tmp_path):
         enc = encode(tmp_path, 'SecRule ARGS "@streq a" "id:1,phase:2,pass"\n')
         script = enc.script([enc.fire[0]], upto=0)
-        assert script.startswith("(set-logic ")
+        assert script.startswith("(set-option :encoding ascii)\n(set-logic ")
         assert script.rstrip().endswith("(check-sat)")
         assert script.count("(") == script.count(")")
 

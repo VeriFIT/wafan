@@ -8,6 +8,8 @@ from typing import Any
 
 import msc_pyparser
 
+from .charset import read_bytes_text
+
 
 @dataclass
 class SecRuleVariable:
@@ -184,7 +186,7 @@ def parse_file(path: str | Path) -> list[SecRule]:
     matching rules after parsing.
     """
     conf_path = Path(path)
-    source = conf_path.read_text()
+    source = read_bytes_text(conf_path)
     parser = msc_pyparser.MSCParser()
     parser.parser.parse(source, lexer=msc_pyparser.MSCLexer().lexer)
 

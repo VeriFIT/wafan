@@ -12,7 +12,7 @@ from typing import Callable, Sequence
 
 from ..parser import SecRule, group_chains
 from ..smt import (
-    SMT_LOGIC,
+    SMT_PREAMBLE,
     SmtFormula,
     UnsupportedOperatorError,
     UnsupportedTransformError,
@@ -65,7 +65,7 @@ def intersection_smt2(rule1: SecRule, rule2: SecRule) -> str:
     assert2 = _operator_assertion(rule2, var_expr2)
 
     lines = [
-        f"(set-logic {SMT_LOGIC})",
+        *SMT_PREAMBLE,
         f"; intersection check: rule {rule1.rule_id} ∩ rule {rule2.rule_id} ≠ ∅?",
         "; SAT => non-empty intersection  |  UNSAT => disjoint",
         *fun_decls,
@@ -123,7 +123,7 @@ def chain_intersection_smt2(
     fun_decls, axioms = _joint_transform_preamble(chain1, chain2)
 
     lines = [
-        f"(set-logic {SMT_LOGIC})",
+        *SMT_PREAMBLE,
         f"; chain intersection check: chain {chain1[0].rule_id} ∩ chain {chain2[0].rule_id} ≠ ∅?",
         "; SAT => non-empty intersection  |  UNSAT => disjoint",
         *fun_decls,

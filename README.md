@@ -215,9 +215,8 @@ note: 4 directive(s) abstracted to a free Boolean (unsupported construct); they 
 ```
 
 Most CRS files finish well under a second. The slow ones are dominated by
-individual hard queries — a large `@pmFromFile` phrase list, or `t:urlDecodeUni`,
-whose precise definition is one rewrite pass per BMP codepoint. Cap them with
-`--timeout`.
+individual hard queries, such as a large `@pmFromFile` phrase list or a long chain
+of decoding transforms. Cap them with `--timeout`.
 
 ## Supported rule features
 
@@ -230,6 +229,14 @@ with partial axioms — `trim`, `trimLeft`, `trimRight`, `removeWhitespace`,
 `compressWhitespace`, `removeNulls`, `normalizePath`, `normalizePathWin`.
 
 **Chains:** a chain is one unit that fires only when every link matches.
+
+**Characters are bytes.** ModSecurity matches raw bytes: PCRE runs without UTF
+mode, and the decoding transforms emit single bytes. wafan does the same.
+Rule files are read byte for byte, so `é` in a pattern is the two bytes
+`C3 A9`, as it is for ModSecurity. Every SMT string holds characters
+`\u{00}`–`\u{ff}` only. `t:urlDecodeUni` decodes `%uXXXX` to its low byte, as
+ModSecurity does when no `SecUnicodeMapFile` is set (a map file is not
+modelled). Witnesses print bytes outside printable ASCII as `\xHH`.
 
 Rules using anything unsupported are skipped and reported as unknown.
 

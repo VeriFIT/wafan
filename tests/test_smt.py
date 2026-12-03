@@ -204,12 +204,18 @@ class TestRxRuleToSmt:
         with pytest.raises(UnsupportedOperatorError, match="not supported"):
             rule_to_smt(rule)
 
-    def test_backslash_in_pattern_passed_through_unescaped(self):
-        # SMT-LIB2 string literals have no backslash-escape convention (a
-        # backslash is a literal character), so the pattern's backslash must
-        # reach re.from_ecma2020 unchanged for it to keep its regex meaning.
+    def test_backslash_in_pattern_written_as_unicode_escape(self):
+        # SMT-LIB decodes \uXXXX inside string literals, so a raw backslash
+        # could be rewritten before re.from_ecma2020 sees it. Every backslash
+        # is written as \u{5c}, which the lexer turns back into one backslash.
         f = rule_to_smt(make_rule(pattern=r"[a-z]:\inetpub"))
-        assert r"[a-z]:\inetpub" in f.assertion
+        assert r"[a-z]:\u{5c}inetpub" in f.assertion
+
+    def test_backslash_u_text_in_pattern_survives(self):
+        # CRS 941330 matches the text \u006C. Unescaped, the SMT lexer would
+        # turn it into the letter l.
+        f = rule_to_smt(make_rule(pattern=r"\\u006C"))
+        assert r"\u{5c}\u{5c}u006C" in f.assertion
 
     def test_multiple_variables_uses_or(self):
         rule = SecRule(
@@ -625,8 +631,6 @@ class TestTransformPreamble:
         assert decl.index(pct41_re) < pos_25
 
     def test_urldecodeuni_define_fun_no_axioms(self):
-        # Unrestricted urlDecodeUni enumerates ~65k passes and is impractical
-        # to build in a unit test, so always pass a small `relevant` set.
         fun_decls, axioms = transform_preamble(["urlDecodeUni"], relevant={0x41, 0x20})
         assert len(fun_decls) == 1
         assert fun_decls[0].startswith("(define-fun t_urlDecodeUni ((s String)) String")
@@ -639,11 +643,20 @@ class TestTransformPreamble:
         assert '"\\u{42}"' not in decl
 
     def test_urldecodeuni_relevant_restricts_fullwidth_pass(self):
-        # Full-width 'A' (U+FF21) decodes to ASCII 'A' (0x41).
+        # Full-width 'A' (%uFF21) decodes to ASCII 'A' (0x41).
+        from wafan.transforms.url_decode_uni import _HIGH_FF_RE, _percent_u_re
+        fullwidth_a = _percent_u_re(_HIGH_FF_RE, 0x21)
         with_a = transform_preamble(["urlDecodeUni"], relevant={0x41})[0][0]
         without_a = transform_preamble(["urlDecodeUni"], relevant={0x42})[0][0]
-        assert '"\\u{ff21}"' in with_a
-        assert '"\\u{ff21}"' not in without_a
+        assert fullwidth_a + ' "\\u{41}"' in with_a
+        assert fullwidth_a not in without_a
+
+    def test_urldecodeuni_unrestricted_is_one_pass_per_byte(self):
+        # %uXXXX decodes to a single byte, so the definition no longer
+        # enumerates BMP code points: 256 %XX + 256 %u + 94 full-width.
+        decl = transform_preamble(["urlDecodeUni"])[0][0]
+        assert decl.count("str.replace_re_all") == 256 + 256 + 94
+        assert "\\u{100}" not in decl
 
     def test_repeated_identical_call_hits_declaration_cache(self):
         # Building a transform's declaration (especially the unrestricted
