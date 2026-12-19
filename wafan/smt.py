@@ -97,8 +97,12 @@ from .regex_conv import UnsupportedPatternError, pcre_to_ecma2020
 from .transforms.html_entity_decode import html_entity_decode_fun_decl
 from .transforms.url_decode import url_decode_fun_decl
 from .transforms.url_decode_uni import url_decode_uni_fun_decl
+from .transforms.remove_comments_char import remove_comments_char_fun_decl
+from .transforms.url_decode import _smt_char_literal, url_decode_fun_decl
 from .ipmatch import ipmatch_to_regex
 from .validatebyterange import allowed_bytes_to_SMTLIB_regex
+from .validateurlencoding import validate_url_encoding
+from .validateutf8encoding import validate_utf8_encoding
 
 SMT_LOGIC = "QF_SLIA"
 
@@ -217,6 +221,14 @@ _NORM_PATH_WIN_AXIOMS = (
     _no_substring("t_normalizePathWin", "\\.\\"),
 )
 
+#SHA-1 (for any input) is 20-byte long + each character is 1 byte long
+_SHA1_AXIOMS = (
+    _forall("(= (str.len (t_sha1 s)) 20)"),
+    _forall(
+        f'(str.in_re (t_sha1 s) (re.* (re.range "{_smt_char_literal(0x00)}" "{_smt_char_literal(0xFF)}")))'
+    ),
+)
+
 # Keys are normalised (lower-cased) transform names.
 # "none" is excluded — it is handled specially by extract_transforms.
 _TRANSFORMS: dict[str, _TransformDef] = {
@@ -232,6 +244,9 @@ _TRANSFORMS: dict[str, _TransformDef] = {
                                         fun_decl_builder=html_entity_decode_fun_decl),
     "length":           _TransformDef(smt_fn="t_length",
         fun_decl="(define-fun t_length ((s String)) String (str.from_int (str.len s)))",),
+    "removecommentschar": _TransformDef(smt_fn="t_removeCommentsChar",
+                                        fun_decl=remove_comments_char_fun_decl(),),
+    "sha1":              _uninterpreted("t_sha1",               *_SHA1_AXIOMS),
     "removewhitespace":  _uninterpreted("t_removeWhitespace",   *_REMOVE_WS_AXIOMS),
     "compresswhitespace":_uninterpreted("t_compressWhitespace", *_COMPRESS_WS_AXIOMS),
     "removenulls":       _uninterpreted("t_removeNulls",        *_REMOVE_NULLS_AXIOMS),
@@ -666,6 +681,22 @@ def _op_validatebyterange(var_expr: str, argument: str, negated: bool) -> str:
     #if this is not true (at least 1 var_expr byte is not allowed), the rule matches
     return _wrap_negated(f"(not {allowed_regex})", negated)
 
+def _op_unconditionalmatch(var_expr: str, argument: str, negated: bool) -> str:
+    #@unconditionalMatch: whatever the input is, it is matched
+    #the operand and the argument are thus both ignored (always)
+    if negated:
+        return "false"
+    else:
+        return "true"
+
+def _op_validateurlencoding(var_expr: str, argument: str, negated: bool) -> str:
+    #@validateUrlEncoding: matches if var_expr contains an invalid '%' escape
+    return _wrap_negated(validate_url_encoding(var_expr), negated)
+
+def _op_validateutf8encoding(var_expr: str, argument: str, negated: bool) -> str:
+    #@validateUtf8Encoding: matches if var_expr is NOT valid UTF-8
+    return _wrap_negated(validate_utf8_encoding(var_expr), negated)
+
 # ---------------------------------------------------------------------------
 # @pmFromFile / @pmf
 # ---------------------------------------------------------------------------
@@ -745,6 +776,9 @@ _OPERATORS: dict[str, Callable[[str, str, bool], str]] = {
     "pm": _op_pm,
     "ipmatch": _op_ipmatch,
     "validatebyterange": _op_validatebyterange,
+    "unconditionalmatch": _op_unconditionalmatch,
+    "validateurlencoding": _op_validateurlencoding,
+    "validateutf8encoding": _op_validateutf8encoding,
     **{name: _make_numeric_op(smt_op) for name, smt_op in _NUMERIC_OPS.items()},
 }
 
